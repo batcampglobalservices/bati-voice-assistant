@@ -50,16 +50,80 @@ def installed(desktop_id: str, dirs: list[Path] | None = None) -> bool:
                for d in (dirs if dirs is not None else _data_dirs()))
 
 
+def _spoken(name: str) -> str:
+    """'Visual Studio Code' -> 'visual studio code' (letters and single spaces only)."""
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z ]", " ", name.lower())).strip()
+
+
+def discover(dirs: list[Path] | None = None) -> dict[str, str]:
+    """Spoken name -> desktop id for every launcher the user can see in the app menu.
+
+    Reads the plain-text .desktop files only; nothing in them is ever executed
+    (we launch by id through gtk-launch). Hidden entries and odd ids are skipped.
+    """
+    found: dict[str, str] = {}
+    for d in (dirs if dirs is not None else _data_dirs()):
+        try:
+            files = sorted((d / "applications").glob("*.desktop"))
+        except OSError:
+            continue
+        for path in files:
+            desktop_id = path.name.removesuffix(".desktop")
+            if not _ID.match(desktop_id):
+                continue
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            fields: dict[str, str] = {}
+            in_entry = False
+            for line in lines:
+                line = line.strip()
+                if line.startswith("["):
+                    in_entry = line == "[Desktop Entry]"
+                elif in_entry and "=" in line and not line.startswith("#"):
+                    key, _, value = line.partition("=")
+                    fields.setdefault(key.strip(), value.strip())      # unlocalised keys only
+            if (fields.get("Type") != "Application" or "Exec" not in fields
+                    or fields.get("NoDisplay", "").lower() == "true"
+                    or fields.get("Hidden", "").lower() == "true"):
+                continue
+            name = _spoken(fields.get("Name", ""))
+            if 2 <= len(name) <= 30:
+                found.setdefault(name, desktop_id)       # first directory wins (user before system)
+    return found
+
+
+def resolve(spoken: str, table: Mapping[str, str], fuzzy: Mapping[str, str]) -> str | None:
+    """Exact name, else the one app whose name starts or ends with what was said."""
+    if spoken in table:
+        return spoken
+    if len(spoken) < 4:
+        return None
+    hits = {n for n in fuzzy if n.startswith(spoken + " ") or n.endswith(" " + spoken)}
+    return hits.pop() if len(hits) == 1 else None
+
+
 def make_action(aliases: Mapping[str, str] | None = None,
-                is_installed=installed, launch=runner.launch) -> Action:
-    table = dict(DEFAULT_ALIASES if aliases is None else aliases)
+                is_installed=installed, launch=runner.launch,
+                discovered: Mapping[str, str] | None = None,
+                extra: Mapping[str, str] | None = None) -> Action:
+    """`discovered` (from discover()) adds every installed app; it is off by default.
+    `extra` (BATI_APPS) always wins."""
+    table = dict(discovered or {})
+    fuzzy = dict(table)
+    for name, desktop_id in (DEFAULT_ALIASES if aliases is None else aliases).items():
+        # a built-in guess (e.g. Ptyxis) must not hide the real app that is installed here
+        if aliases is not None or name not in table or is_installed(desktop_id):
+            table[name] = desktop_id
+    table.update(extra or {})
 
     def parse(text: str) -> Args | None:
         m = _OPEN.match(norm(text))
         if not m:
             return None
-        app = m.group("app").strip()
-        return {"app": app} if app in table else None      # unknown names are not our business
+        app = resolve(m.group("app").strip(), table, fuzzy)
+        return {"app": app} if app else None               # unknown names are not our business
 
     def run(args: Args) -> Outcome:
         app = str(args["app"])

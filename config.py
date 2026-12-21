@@ -66,6 +66,9 @@ MEMORY_FILE = os.environ.get("BATI_MEMORY_FILE", "").strip()
 # "name=desktop-id" pairs, e.g. BATI_APPS="spotify=spotify,code=code".
 ACTIONS = os.environ.get("BATI_ACTIONS", "1") != "0"
 EXTRA_APPS = os.environ.get("BATI_APPS", "")
+# BATI_APP_DISCOVERY=0 limits "open <app>" to a few built-in apps plus BATI_APPS;
+# by default every launcher in your app menu can be opened by name.
+APP_DISCOVERY = os.environ.get("BATI_APP_DISCOVERY", "1") != "0"
 
 # How long Bati keeps listening in silence before a conversation ends and it
 # goes back to standby (seconds; counted in 6 s listening windows).

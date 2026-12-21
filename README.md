@@ -39,7 +39,11 @@ see [docs/CUSTOM_WAKE_WORD.md](docs/CUSTOM_WAKE_WORD.md).
 |---|---|
 | "set a 10 minute timer" / "remind me in 5 minutes to call Sam" | Timer or reminder. "How much time is left?", "cancel the timer" also work. |
 | "turn the volume up" / "set volume to 40" / "mute" | System volume |
-| "open firefox" / "open the calculator" | Opens an allowed app (add more with `BATI_APPS`) |
+| "open firefox" / "open spotify" / "open visual studio" | Opens any app in your app menu by name (or a clear part of it) |
+| "set an alarm for 7 am" / "wake me up tomorrow at 6:30" | Alarm that still rings if Bati is closed (desktop notification + sound) |
+| "remind me at 3 pm to call Sam" | Clock-time reminder, same as above. "What alarms do I have?", "cancel my alarms" |
+| "pause the music" / "play music" / "next song" / "previous song" | Controls the Spotify desktop app |
+| "what's playing" / "what song is this" | Reads the current Spotify track |
 | "lock the screen" | Locks the session |
 | "what time is it" / "weather in Lagos" | Local clock, weather |
 | "remember that my dog is Max" / "what do you remember" / "forget that" | Memory |
@@ -69,6 +73,12 @@ mic -> wake word -> VAD + echo cancel -> faster-whisper -> intent routing
 | `wake.py`, `stt.py`, `tts.py`, `brain.py` | Wake word, STT, TTS, LLM |
 | `tests/` | pytest suite |
 
+### Notes on alarms and Spotify
+- Alarms are systemd user timers. They survive closing Bati, but not a reboot or log-out.
+  For "in 10 minutes" timers, Bati speaks the alert while it is running.
+- Spotify control talks to the running Spotify desktop app over the local D-Bus (MPRIS),
+  with no login and no network. It cannot yet search for a specific song.
+
 ## Configuration
 
 Set `BATI_*` environment variables, or put `KEY=VALUE` lines in
@@ -87,7 +97,8 @@ All options are in [config.py](config.py). The main ones:
 | `BATI_SEARCH_TOKENS` | `800` | Web context size. Smaller = faster on CPU |
 | `BATI_MEMORY` / `BATI_MEMORY_FILE` | `1` | Turn memory off or move the file |
 | `BATI_ACTIONS` | `1` | `0` disables all voice actions |
-| `BATI_APPS` | | Extra apps, e.g. `spotify=spotify,code=code` |
+| `BATI_APPS` | | Extra or overriding apps, e.g. `code=code,music=rhythmbox` |
+| `BATI_APP_DISCOVERY` | `1` | `0` limits "open ..." to a few built-in apps plus `BATI_APPS` |
 | `BATI_SCREEN` | `1` | `0` removes screen reading |
 | `BATI_PET` | `1` | `0` hides the desktop pet |
 | `BATI_SILENCE_TIMEOUT` | `18` | Seconds of silence before standby |

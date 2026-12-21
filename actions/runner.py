@@ -10,7 +10,10 @@ import os
 import subprocess
 from dataclasses import dataclass
 
-ALLOWED_PROGRAMS = frozenset({"wpctl", "gtk-launch", "loginctl"})
+# gdbus (Spotify transport) and systemd-run/systemctl (alarms) are only ever called
+# from actions/spotify.py and actions/alarms.py with fixed argv templates.
+ALLOWED_PROGRAMS = frozenset({"wpctl", "gtk-launch", "loginctl", "gdbus", "systemd-run",
+                              "systemctl"})
 _ENV_KEEP = ("PATH", "HOME", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
              "DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_ID", "XDG_SESSION_TYPE",
              "XDG_DATA_DIRS", "XDG_CURRENT_DESKTOP")
