@@ -21,6 +21,20 @@ from wake import FRAME_SAMPLES, WakeDetector
 
 def main(seconds: float = 60.0) -> None:
     det = WakeDetector(config.WAKE_WORD, config.WAKE_THRESHOLD, config.WAKE_MODEL)
+    canceller = None
+    if config.ECHO_CANCEL:                      # test the SAME mic path the app listens through
+        from echo_cancel import EchoCanceller
+        canceller = EchoCanceller()
+        active, reason = canceller.start()
+        print(f"Microphone: {'echo-cancelled (' + reason + ')' if active else 'plain (' + reason + ')'}")
+    try:
+        _listen(det, seconds)
+    finally:
+        if canceller:
+            canceller.stop()
+
+
+def _listen(det: WakeDetector, seconds: float) -> None:
     print(f"Listening for “{det.phrase}” (threshold {det.threshold:.2f}) for {seconds:.0f}s. Ctrl+C to stop.")
     pending = np.zeros(0, dtype=np.int16)
     peak, wakes, last = 0.0, 0, time.time()

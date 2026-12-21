@@ -5,7 +5,9 @@ tested on recorded audio; wait() wraps it around the live microphone.
 """
 from __future__ import annotations
 
+import logging
 import os
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -13,6 +15,8 @@ import numpy as np
 
 from audio_in import SAMPLE_RATE, MicStream
 
+log = logging.getLogger("bati.wake")
+NEAR_MISS = 0.15                # a score this high but under the threshold is worth a log line
 FRAME_SAMPLES = 1280            # openWakeWord works on 80 ms frames at 16 kHz
 WARMUP_FRAMES = 6               # ignore the first 0.5 s after the mic opens
 _MODEL_DIR_NAME = "resources/models"
@@ -55,6 +59,16 @@ class WakeDetector:
         self._key = next(iter(self._model.models))
         self._blank_features = self._model.preprocessor.feature_buffer.copy()
         self.last_score = 0.0
+        self._last_note = -10.0
+
+    def note_score(self, score: float, now: float | None = None) -> None:
+        """Log (at most once a second) when something sounded a bit like the wake word but
+        not enough. Only a number is logged, never audio. If you say the phrase and see
+        near-misses here, lower the sensitivity threshold; if you see nothing, the mic is the issue."""
+        now = time.monotonic() if now is None else now
+        if NEAR_MISS <= score < self.threshold and now - self._last_note >= 1.0:
+            self._last_note = now
+            log.info("WAKE near miss: score %.2f, needs %.2f", score, self.threshold)
 
     def set_threshold(self, value: float) -> None:
         """Change sensitivity live: lower = wakes more easily (more false wakes)."""
@@ -80,6 +94,7 @@ class WakeDetector:
         """One 1280-sample int16 frame. True if the wake word was just heard."""
         score = float(self._model.predict(frame)[self._key])
         self.last_score = score
+        self.note_score(score)
         return score >= self.threshold
 
     def wait(self, should_stop: Callable[[], bool]) -> bool:

@@ -148,7 +148,13 @@ Screen text is redacted for passwords, keys and card numbers before use.
 
 - **Cannot connect to Ollama**: run `systemctl status ollama` or start `ollama serve`.
 - **No sound or mic**: check PipeWire (`wpctl status`) and the default input device.
-- **Wakes by itself or never wakes**: tune `BATI_WAKE_THRESHOLD`.
+- **Wakes by itself or never wakes**: run the live meter, say the wake phrase a few times, then talk
+  normally: `.venv/bin/python -m tools.wake_scores` (it uses the same echo-cancelled mic as the app).
+  If your phrase peaks below the threshold (default 0.5), lower `BATI_WAKE_THRESHOLD` (or use the
+  sensitivity slider in Settings), e.g. to just under your lowest phrase peak. Bati also logs
+  "WAKE near miss: score 0.31" lines in `~/.local/share/bati/bati.log` when it heard something
+  close to the phrase; seeing those means the mic works and only the threshold is too strict.
+  Only the phrase "hey jarvis" is recognised by default, not "hey Bati" (see `docs/CUSTOM_WAKE_WORD.md`).
 - **Bati hears itself**: use headphones, or keep `BATI_ECHO_CANCEL=1`.
 - **Slow replies**: lower `BATI_SEARCH_TOKENS`, or use a smaller model.
 - **Crashes**: see `~/.local/share/bati/bati.log`.

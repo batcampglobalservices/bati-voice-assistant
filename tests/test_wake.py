@@ -229,3 +229,19 @@ def test_model_names_and_errors():
         wake.resolve_model("computer")
     with pytest.raises(ValueError, match="not found"):
         wake.resolve_model("x", "/nope/model.onnx")
+
+
+def test_near_misses_are_logged_with_a_number_only_and_not_spammed(caplog):
+    import logging
+    from types import SimpleNamespace
+    import wake
+    det = SimpleNamespace(threshold=0.5, _last_note=-10.0)
+    note = lambda score, now: wake.WakeDetector.note_score(det, score, now)
+    with caplog.at_level(logging.INFO, logger="bati.wake"):
+        note(0.05, 0.0)                      # silence: nothing
+        note(0.31, 1.0)                      # close: logged
+        note(0.40, 1.5)                      # within a second: not logged again
+        note(0.45, 3.0)                      # later: logged
+        note(0.80, 4.0)                      # a real wake is not a near miss
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines == ["WAKE near miss: score 0.31, needs 0.50", "WAKE near miss: score 0.45, needs 0.50"]
