@@ -305,6 +305,8 @@ class Assistant:
                 self._say_and_remember(b, text, spoken)
                 return None
         if self._actions is not None and self._actions_on:
+            if (set_say := getattr(self._actions, "set_say", None)) is not None:
+                set_say(lambda line: self._speak(b, iter([line]), barge_in=False, record=False))
             spoken = self._actions.handle(text)        # only ever the user's own words
             if spoken is not None:
                 self._say_and_remember(b, text, spoken)

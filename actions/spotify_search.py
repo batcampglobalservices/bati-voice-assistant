@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
+from actions import spotify
 from actions.common import PREFIX, norm
 from actions.spotify_api import SpotifyAPI, SpotifyError
 from actions.types import Action, Args, Outcome, Risk
@@ -92,4 +93,11 @@ def make_action(client_id: str, api_factory: Callable[[str], SpotifyAPI] = Spoti
             return Outcome(str(exc))
         return Outcome(spoken, f"spotify: {spoken.removeprefix('Playing ').rstrip('.')}")
 
-    return Action("spotify.search", Risk.SAFE, parse, run)
+    def ready() -> bool:
+        """Spotify is up *and* has registered as a device we can play on."""
+        try:
+            return spotify.running() and api_factory(client_id).device_id() is not None
+        except SpotifyError:
+            return True        # not a startup problem: let run() report it
+
+    return Action("spotify.search", Risk.SAFE, parse, run, ready=ready)

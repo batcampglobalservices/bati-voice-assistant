@@ -26,6 +26,9 @@ class Action:
     parse: Callable[[str], Args | None]         # user text -> validated args, or None
     run: Callable[[Args], Outcome]
     confirm_prompt: Callable[[Args], str] | None = None   # required for Risk.CONFIRM
+    # "is what this action talks to up yet?" Lets "open Spotify and play music" wait for
+    # Spotify to start before the second step runs.
+    ready: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
         if self.risk is Risk.CONFIRM and self.confirm_prompt is None:

@@ -51,6 +51,11 @@ see [docs/CUSTOM_WAKE_WORD.md](docs/CUSTOM_WAKE_WORD.md).
 | "what's on my screen" / "explain this error" | Screen reading (OCR, secrets are redacted first) |
 | anything else | Answered by the local LLM, with web context when useful |
 
+You can chain up to three commands: "open Spotify and play music", "set a 10 minute timer and mute".
+Bati only splits a sentence when every piece is a complete command by itself, so "play Simon and
+Garfunkel" or "remind me to buy milk and eggs" stay whole. After opening an app it waits (up to
+25 s) for that app to be ready before the next step. Risky steps like locking the screen are not chained.
+
 Say "goodbye" or stay silent and Bati returns to standby.
 
 ## How it works

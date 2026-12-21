@@ -257,3 +257,118 @@ def test_filler_is_removed_only_at_the_end():
     assert strip_filler("remind me to call now or later") == "remind me to call now or later"
     assert ActionRouter([alarms.make_actions(lambda *a, **k: runner.Result(True, ""), lambda: NOW)[0]]) \
         .handle("set an alarm for 7 am please") == "Okay, alarm for 7 AM tomorrow."
+
+
+# ---- chained commands: "open spotify and play music" ---------------------------------------------
+from actions.types import Action, Outcome, Risk
+from actions.router import READY_SECONDS
+
+
+class Fake:
+    """Stub actions that record what ran, and an app that becomes ready after N checks."""
+    def __init__(self, ready_after=0):
+        self.log, self.checks, self.ready_after = [], 0, ready_after
+        self.now = 0.0
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, s):
+        self.now += s
+
+    def ready(self):
+        self.checks += 1
+        return self.checks > self.ready_after
+
+    def actions(self, open_ok=True):
+        def mk(name, word, risk=Risk.SAFE, ready=None, says=None):
+            return Action(name, risk, lambda t, w=word: {} if t.strip().lower() == w else None,
+                          lambda a, n=name, s=says: (self.log.append(n), Outcome(s or f"{n} done"))[1],
+                          confirm_prompt=(lambda a: "sure?") if risk is Risk.CONFIRM else None, ready=ready)
+        return [mk("apps.open", "open spotify", says="Opening spotify." if open_ok else "Spotify isn't installed here."),
+                mk("spotify", "play music", ready=self.ready, says="Playing."),
+                mk("timer", "set a timer"), mk("lock", "lock the screen", Risk.CONFIRM),
+                mk("volume", "mute")]
+
+    def router(self, **kw):
+        return ActionRouter(self.actions(**kw), clock=self.clock, sleep=self.sleep)
+
+
+def test_chain_opens_the_app_then_waits_for_it_before_the_next_step():
+    f = Fake(ready_after=3)
+    r, said_now = f.router(), []
+    r.set_say(said_now.append)
+    assert r.handle("open spotify and play music") == "Playing."
+    assert f.log == ["apps.open", "spotify"] and f.checks == 4
+    assert said_now == ["Opening spotify."]                   # spoken immediately, not after the wait
+    assert f.now == 3.0                                       # polled once a second
+
+
+def test_chain_does_not_wait_forever_and_never_waits_when_nothing_was_launched():
+    f = Fake(ready_after=10_000)
+    r = f.router()
+    assert r.handle("open spotify then play music") == "Opening spotify. Playing."   # still tries
+    assert f.now >= READY_SECONDS and f.now < READY_SECONDS + 2
+    f2 = Fake(ready_after=10_000)
+    assert f2.router().handle("mute and play music") == "volume done Playing." and f2.now == 0.0
+
+
+def test_chain_without_a_speaker_returns_everything_in_order():
+    f = Fake()
+    assert f.router().handle("open spotify and then play music, thanks") == "Opening spotify. Playing."
+
+
+def test_chain_stops_if_the_app_did_not_open():
+    f = Fake()
+    assert f.router(open_ok=False).handle("open spotify and play music") == "Spotify isn't installed here."
+    assert f.log == ["apps.open"]
+
+
+def test_chain_refuses_risky_steps_and_odd_cuts():
+    f = Fake()
+    r = f.router()
+    assert "one thing at a time" in r.handle("set a timer and lock the screen")
+    assert f.log == []                                        # nothing ran, nothing pending to confirm
+    assert r.handle("yes") is None
+    assert r.handle("play music and dance") is None and r.handle("tell me a joke and mute") is None
+    assert f.log == []
+
+
+def test_a_whole_command_is_never_split():
+    f = Fake()
+    whole = Action("w", Risk.SAFE, lambda t: {} if t == "remind me to buy milk and eggs" else None,
+                   lambda a: (f.log.append("w"), Outcome("noted"))[1])
+    r = ActionRouter([whole, *f.actions()])
+    assert r.handle("remind me to buy milk and eggs") == "noted" and f.log == ["w"]
+
+
+def test_three_steps_at_most_and_rate_limit_applies_once():
+    f = Fake()
+    r = f.router()
+    assert r.handle("mute and set a timer and play music") == "volume done timer done Playing."
+    assert r.handle("mute and mute and mute and mute") is None          # four steps: not a chain
+
+
+def test_real_spotify_readiness_and_chain_with_the_search_action(monkeypatch):
+    from actions import spotify_search
+    state = {"up": False, "devices": False, "polls": 0}
+
+    def fake_run(argv, timeout=5.0):
+        if any("NameHasOwner" in a for a in argv):
+            state["polls"] += 1
+            state["up"] = state["polls"] > 1
+            return runner.Result(True, f"({str(state['up']).lower()},)")
+        return runner.Result(True, "()")
+
+    monkeypatch.setattr(spotify.runner, "run", fake_run)
+    assert spotify.running() is False and spotify.running() is True
+
+    class API:
+        def __init__(self, cid): pass
+        def device_id(self): return "pc" if state["devices"] else None
+
+    act = spotify_search.make_action("cid", API)
+    state["devices"] = False
+    assert act.ready() is False                               # app is up but not yet a playback device
+    state["devices"] = True
+    assert act.ready() is True

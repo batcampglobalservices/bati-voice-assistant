@@ -9,6 +9,7 @@ import logging
 import re
 import time
 from collections import deque
+from itertools import combinations
 from collections.abc import Callable, Sequence
 
 from actions.common import strip_filler
@@ -21,6 +22,10 @@ _NO = re.compile(r"^(?:no|nope|nah|cancel|don'?t|never ?mind|stop)\b", re.I)
 
 CONFIRM_SECONDS = 20.0      # a "say yes" prompt expires after this long
 MAX_PER_MINUTE = 8
+MAX_CHAIN = 3               # "do this and that and the other"
+READY_SECONDS = 25.0        # how long a chained step waits for an app it just opened
+_JOIN = re.compile(r"\s*(?:,\s*)?\b(?:and then|and also|and|then|after that)\b\s*", re.I)
+_LEAD = re.compile(r"^(?:and|then|also|after that)\s+", re.I)
 
 
 def _loggable(args: Args) -> dict[str, object]:
@@ -34,13 +39,20 @@ class ActionRouter:
     def __init__(self, actions: Sequence[Action],
                  on_action: Callable[[str], None] | None = None,
                  clock: Callable[[], float] = time.monotonic,
-                 max_per_minute: int = MAX_PER_MINUTE) -> None:
+                 max_per_minute: int = MAX_PER_MINUTE,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
+        self._sleep = sleep
+        self._say: Callable[[str], None] | None = None
         self._actions = list(actions)
         self._on_action = on_action or (lambda detail: None)
         self._clock = clock
         self._max = max_per_minute
         self._recent: deque[float] = deque()
         self._pending: tuple[Action, Args, float] | None = None
+
+    def set_say(self, say: Callable[[str], None] | None) -> None:
+        """Lets a chained command speak a step now instead of waiting for the whole chain."""
+        self._say = say
 
     def set_on_action(self, callback: Callable[[str], None]) -> None:
         self._on_action = callback
@@ -80,7 +92,67 @@ class ActionRouter:
                 assert action.confirm_prompt is not None
                 return action.confirm_prompt(args)
             return self._execute(action, args)
+        return self._chain(text)
+
+    # -- "open spotify and play music" ----------------------------------------------------
+    def _match(self, text: str) -> tuple[Action, Args] | None:
+        text = _LEAD.sub("", strip_filler(text.strip()))
+        for action in self._actions:
+            args = action.parse(text)
+            if args is not None:
+                return action, args
         return None
+
+    def _split(self, text: str) -> list[tuple[Action, Args]] | None:
+        """Cut at "and"/"then" so that EVERY piece is a complete command by itself.
+
+        "play Simon and Garfunkel" or "remind me to buy milk and eggs" never split: the
+        whole sentence is tried first, and a piece that isn't a command rejects the cut.
+        """
+        cuts = [m.span() for m in _JOIN.finditer(text)]
+        for pieces in range(2, MAX_CHAIN + 1):
+            for chosen in combinations(cuts, pieces - 1):
+                bounds = [0, *[x for span in chosen for x in span], len(text)]
+                parts = [text[bounds[i]:bounds[i + 1]] for i in range(0, len(bounds), 2)]
+                matched = [self._match(p) for p in parts]
+                if all(matched):
+                    return matched  # type: ignore[return-value]
+        return None
+
+    def _chain(self, text: str) -> str | None:
+        steps = self._split(text)
+        if steps is None:
+            return None
+        if any(a.risk is Risk.CONFIRM for a, _ in steps):
+            return "I'll do one thing at a time. Tell me that one on its own."
+        if self._rate_limited():
+            log.warning("ACTION chain refused: rate limit")
+            return "I'm doing that too often. Give me a moment."
+        log.info("ACTION chain %s", " + ".join(a.name for a, _ in steps))
+        said: list[str] = []
+        for i, (action, args) in enumerate(steps):
+            if i and steps[i - 1][0].name == "apps.open" and action.ready is not None:
+                if self._say and said:                      # don't sit silent while it starts
+                    self._say(" ".join(said))
+                    said = []
+                self._wait_ready(action)
+            said.append(self._execute(action, args))
+            if action.name == "apps.open" and not said[-1].startswith("Opening"):
+                break                                       # it didn't open: the rest can't work
+        return " ".join(said)
+
+    def _wait_ready(self, action: Action) -> None:
+        assert action.ready is not None
+        start = self._clock()
+        while self._clock() - start < READY_SECONDS:
+            try:
+                if action.ready():
+                    return
+            except Exception:  # noqa: BLE001
+                log.exception("ACTION %s readiness check failed", action.name)
+                return
+            self._sleep(1.0)
+        log.warning("ACTION %s: app not ready after %.0fs", action.name, READY_SECONDS)
 
     def _rate_limited(self) -> bool:
         now = self._clock()

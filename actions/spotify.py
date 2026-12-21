@@ -76,6 +76,14 @@ def parse_metadata(text: str) -> tuple[str, str]:
     return title[:120], artists[:120]
 
 
+def running() -> bool:
+    """Is the Spotify app on the session bus yet?"""
+    r = runner.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus",
+                    "--object-path", "/org/freedesktop/DBus",
+                    "--method", "org.freedesktop.DBus.NameHasOwner", DEST])
+    return r.ok and "true" in r.stdout
+
+
 def _status() -> str | None:
     r = _get("PlaybackStatus")
     m = re.search(r"'(Playing|Paused|Stopped)'", r.stdout) if r.ok else None
@@ -106,4 +114,4 @@ def run(args: Args) -> Outcome:
     return Outcome(words[op], f"spotify {op}")
 
 
-ACTION = Action("spotify", Risk.SAFE, parse, run)
+ACTION = Action("spotify", Risk.SAFE, parse, run, ready=running)
