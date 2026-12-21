@@ -141,8 +141,11 @@ def test_play_falls_back_to_this_computer_and_reports_problems(tmp_path):
 
 # ---- the voice action end to end ---------------------------------------------------------------------
 class FakeAPI:
-    def __init__(self, data=DATA, error=None):
-        self.data, self.error, self.played, self.queries = data, error, [], []
+    def __init__(self, data=DATA, error=None, plays=True):
+        self.data, self.error, self.played, self.queries, self.plays = data, error, [], [], plays
+
+    def is_playing(self):
+        return self.plays and bool(self.played)
 
     def search(self, q):
         self.queries.append(q)
@@ -156,14 +159,14 @@ class FakeAPI:
 
 def test_voice_search_plays_the_best_match():
     fake = FakeAPI()
-    router = ActionRouter([ss.make_action("cid", lambda cid: fake)])
+    router = ActionRouter([ss.make_action("cid", lambda cid: fake, sleep=lambda s: None)])
     assert router.handle("play Bohemian Rhapsody by Queen") == "Playing Bohemian Rhapsody by Queen."
     assert fake.played == [TRACK] and fake.queries == ["bohemian rhapsody queen"]
     assert router.handle("tell me a joke") is None
 
 
 def test_voice_search_failures_are_spoken_not_raised():
-    r = lambda api_: ActionRouter([ss.make_action("cid", lambda cid: api_)]).handle("play Queen")
+    r = lambda api_: ActionRouter([ss.make_action("cid", lambda cid: api_, sleep=lambda s: None)]).handle("play Queen")
     assert r(FakeAPI(data={})) == "I couldn't find queen on Spotify."
     assert r(FakeAPI(error=api.SpotifyError("Spotify Premium is needed to play songs from here."))) \
         == "Spotify Premium is needed to play songs from here."
@@ -187,3 +190,12 @@ def test_pkce_challenge_matches_the_verifier_and_url_has_no_secret():
     url = spotify_auth.authorize_url("cid", challenge, "st")
     assert "code_challenge_method=S256" in url and "client_id=cid" in url and "secret" not in url
     assert "127.0.0.1%3A8888%2Fcallback" in url
+
+
+def test_search_checks_that_music_really_started():
+    from actions.router import ActionRouter
+    quiet = FakeAPI(plays=False)
+    router = ActionRouter([ss.make_action("cid", lambda cid: quiet, sleep=lambda s: None)])
+    assert router.handle("play Queen") == "Spotify took the request, but nothing started playing."
+    rec = router.history[-1]
+    assert rec.name == "spotify.search" and not rec.ok and "reports nothing playing" in rec.cause

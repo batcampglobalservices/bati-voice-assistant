@@ -8,6 +8,7 @@ Track titles come from Spotify and are only spoken, never interpreted.
 from __future__ import annotations
 
 import re
+import time
 
 from actions import runner
 from actions.common import PREFIX, norm
@@ -84,20 +85,32 @@ def running() -> bool:
     return r.ok and "true" in r.stdout
 
 
+BLOCKED = "blocked"
+
+
 def _status() -> str | None:
+    """Playing / Paused / Stopped, None if Spotify isn't there, or BLOCKED if its sandbox says no."""
     r = _get("PlaybackStatus")
+    if not r.ok and ("AccessDenied" in r.stderr or "AppArmor" in r.stderr):
+        return BLOCKED
     m = re.search(r"'(Playing|Paused|Stopped)'", r.stdout) if r.ok else None
     return m.group(1) if m else None
 
 
 NOT_RUNNING = "Spotify isn't running. Say open Spotify first."
+_EXPECT = {"play": "Playing", "pause": "Paused"}
+sleep = time.sleep                                  # replaced in tests
 
 
 def run(args: Args) -> Outcome:
     op = str(args["op"])
     status = _status()
+    if status == BLOCKED:
+        return Outcome("Spotify's sandbox won't let me control it.", ok=False,
+                       cause="the Spotify snap blocks other programs from controlling it, so use song search "
+                             "setup instead, or the Spotify deb or flatpak version")
     if status is None:
-        return Outcome(NOT_RUNNING)
+        return Outcome(NOT_RUNNING, ok=False, cause="the Spotify app isn't running")
     if op == "now":
         if status != "Playing":
             return Outcome("Nothing is playing right now." if status == "Stopped"
@@ -109,7 +122,17 @@ def run(args: Args) -> Outcome:
         return Outcome(f"This is {title}" + (f" by {artists}." if artists else "."),
                        f"now playing: {title}")
     if not _call(_METHODS[op]).ok:
-        return Outcome("I couldn't control Spotify.")
+        return Outcome("I couldn't control Spotify.", ok=False, cause="Spotify didn't accept the command")
+    if op in _EXPECT:                                # read it back: did the state really change?
+        for _ in range(4):
+            if _status() == _EXPECT[op]:
+                break
+            sleep(0.4)
+        else:
+            what = "start playing" if op == "play" else "pause"
+            return Outcome(f"I asked Spotify, but it didn't {what}.", ok=False,
+                           cause=f"Spotify still reports {(_status() or 'no status').lower()}; "
+                                 "it may have nothing queued to play" if op == "play" else "it did not pause")
     words = {"play": "Playing.", "pause": "Paused.", "next": "Next song.", "previous": "Previous song."}
     return Outcome(words[op], f"spotify {op}")
 

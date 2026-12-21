@@ -51,6 +51,11 @@ def current_percent() -> int | None:
     return round(float(m.group(1)) * 100) if result.ok and m else None
 
 
+def is_muted() -> bool | None:
+    result = runner.run(["wpctl", "get-volume", SINK])
+    return ("[MUTED]" in result.stdout) if result.ok else None
+
+
 def _set_percent(percent: int) -> bool:
     percent = max(0, min(100, int(percent)))                      # validated: only a clamped int is used
     return runner.run(["wpctl", "set-volume", "-l", "1.0", SINK, f"{percent}%"]).ok
@@ -61,7 +66,12 @@ def run(args: Args) -> Outcome:
     if op == "mute" or op == "unmute":
         ok = runner.run(["wpctl", "set-mute", SINK, "1" if op == "mute" else "0"]).ok
         word = "muted" if op == "mute" else "unmuted"
-        return Outcome(f"Okay, {word}." if ok else "I couldn't change the sound.", word if ok else "")
+        if not ok:
+            return Outcome("I couldn't change the sound.", ok=False, cause="the sound system rejected the command")
+        if is_muted() is not (op == "mute"):                          # read it back
+            return Outcome(f"I tried, but the sound isn't {word}.", ok=False,
+                           cause="the sound system didn't change after the command")
+        return Outcome(f"Okay, {word}.", word)
     now = current_percent()
     if op == "get":
         return Outcome(f"The volume is at {now} percent." if now is not None
@@ -73,7 +83,11 @@ def run(args: Args) -> Outcome:
         target = max(0, min(100, now + int(args["delta"])))
     assert target is not None
     if not _set_percent(target):
-        return Outcome("I couldn't change the volume.")
+        return Outcome("I couldn't change the volume.", ok=False, cause="the sound system rejected the command")
+    after = current_percent()                                         # read it back
+    if after is None or abs(after - target) > 2:
+        return Outcome("I tried, but the volume didn't change.", ok=False,
+                       cause=f"I asked for {target} percent but it reads {after} percent")
     return Outcome(f"Volume {'set to' if op == 'set' else 'now at'} {target} percent.",
                    f"volume {target}%")
 

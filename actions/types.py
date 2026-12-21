@@ -17,6 +17,8 @@ class Risk(str, Enum):
 class Outcome:
     spoken: str             # what Bati says
     detail: str = ""        # short note for the transcript ("volume 40%")
+    ok: bool = True         # did it really happen? (checked, not assumed)
+    cause: str = ""         # when not ok: a short speakable reason, for "why did that fail?"
 
 
 @dataclass(frozen=True)

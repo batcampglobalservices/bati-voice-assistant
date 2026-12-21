@@ -8,6 +8,7 @@ only spoken, and only well-formed Spotify URIs are ever used to start playback.
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Callable
 
 from actions import spotify
@@ -79,18 +80,27 @@ def pick(data: dict, query: str, kind: str) -> tuple[str, str] | None:
     return None
 
 
-def make_action(client_id: str, api_factory: Callable[[str], SpotifyAPI] = SpotifyAPI) -> Action:
+def make_action(client_id: str, api_factory: Callable[[str], SpotifyAPI] = SpotifyAPI,
+                sleep: Callable[[float], None] = time.sleep) -> Action:
     def run(args: Args) -> Outcome:
         query, kind = str(args["query"]), str(args["kind"])
         try:
             api = api_factory(client_id)
             found = pick(api.search(query), query, kind)
             if found is None:
-                return Outcome(f"I couldn't find {query} on Spotify.")
+                return Outcome(f"I couldn't find {query} on Spotify.", ok=False,
+                               cause=f"Spotify's search for {query} returned nothing")
             uri, spoken = found
             api.play(uri)
+            for _ in range(4):                                  # did it really start?
+                sleep(1.0)
+                if api.is_playing():
+                    break
+            else:
+                return Outcome("Spotify took the request, but nothing started playing.", ok=False,
+                               cause="Spotify accepted the play request but reports nothing playing")
         except SpotifyError as exc:
-            return Outcome(str(exc))
+            return Outcome(str(exc), ok=False, cause=str(exc))
         return Outcome(spoken, f"spotify: {spoken.removeprefix('Playing ').rstrip('.')}")
 
     def ready() -> bool:

@@ -135,6 +135,10 @@ class SpotifyAPI:
                     return str(d["id"])
         return None
 
+    def is_playing(self) -> bool:
+        status, data = self._call("GET", "/me/player")
+        return status == 200 and bool(data.get("is_playing"))
+
     def play(self, uri: str) -> None:
         """Start a track URI, or an album/artist/playlist context, on a device."""
         device = self.device_id()

@@ -184,7 +184,7 @@ def test_runner_never_uses_a_shell_and_trims_the_environment(monkeypatch):
 
     def fake_run(argv, **kw):
         seen.update(argv=argv, **kw)
-        class P: returncode, stdout = 0, "ok\n"
+        class P: returncode, stdout, stderr = 0, "ok\n", ""
         return P()
 
     monkeypatch.setattr(runner.subprocess, "run", fake_run)
@@ -198,11 +198,18 @@ def test_runner_never_uses_a_shell_and_trims_the_environment(monkeypatch):
 # ---- volume ------------------------------------------------------------------------
 @pytest.fixture
 def wpctl(monkeypatch):
-    calls, state = [], {"vol": "Volume: 0.40"}
+    """A tiny fake PipeWire: set-volume / set-mute really change what get-volume reports."""
+    calls, state = [], {"vol": "Volume: 0.40", "muted": False, "stuck": False}
 
     def fake_run(argv, timeout=5.0):
         calls.append(argv)
-        return runner.Result(True, state["vol"] if argv[1] == "get-volume" else "")
+        if argv[1] == "set-volume" and not state["stuck"]:
+            state["vol"] = f"Volume: {int(argv[-1].rstrip('%')) / 100:.2f}"
+        if argv[1] == "set-mute" and not state["stuck"]:
+            state["muted"] = argv[-1] == "1"
+        if argv[1] == "get-volume":
+            return runner.Result(True, state["vol"] + (" [MUTED]" if state["muted"] else ""))
+        return runner.Result(True, "")
 
     monkeypatch.setattr(volume.runner, "run", fake_run)
     return calls, state
@@ -210,22 +217,24 @@ def wpctl(monkeypatch):
 
 def test_volume_commands_build_exact_argv(wpctl):
     calls, state = wpctl
+    cmd = lambda: [c for c in calls if c[1] != "get-volume"][-1]      # skip the read-back
     out = volume.run({"op": "set", "percent": 55})
-    assert calls[-1] == ["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "55%"]
+    assert cmd() == ["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "55%"]
     assert out.spoken == "Volume set to 55 percent."
     volume.run({"op": "step", "delta": 10})
-    assert calls[-1][-1] == "50%"
+    assert cmd()[-1] == "65%"                             # 55 + 10: the fake remembers the set
     state["vol"] = "Volume: 0.95"
     volume.run({"op": "step", "delta": 10})
-    assert calls[-1][-1] == "100%"                        # never past 100
+    assert cmd()[-1] == "100%"                        # never past 100
     state["vol"] = "Volume: 0.03"
     volume.run({"op": "step", "delta": -10})
-    assert calls[-1][-1] == "0%"
+    assert cmd()[-1] == "0%"
+    state["vol"] = "Volume: 0.03"
     assert volume.run({"op": "get"}).spoken == "The volume is at 3 percent."
     volume.run({"op": "mute"})
-    assert calls[-1] == ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1"]
+    assert cmd() == ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1"]
     volume._set_percent(9999)
-    assert calls[-1][-1] == "100%"
+    assert cmd()[-1] == "100%"
 
 
 def test_volume_reports_failure_honestly(monkeypatch):
@@ -475,7 +484,7 @@ def test_runner_passes_the_display_auth_that_gui_apps_need(monkeypatch):
 
     def fake_run(argv, **kw):
         seen.update(kw)
-        class P: returncode, stdout = 0, ""
+        class P: returncode, stdout, stderr = 0, "", ""
         return P()
 
     monkeypatch.setattr(runner.subprocess, "run", fake_run)
@@ -483,3 +492,14 @@ def test_runner_passes_the_display_auth_that_gui_apps_need(monkeypatch):
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "nope")
     runner.run(["gtk-launch", "spotify_spotify"])
     assert seen["env"]["XAUTHORITY"].endswith("Xwaylandauth.X") and "AWS_SECRET_ACCESS_KEY" not in seen["env"]
+
+
+def test_volume_and_mute_are_read_back_and_a_lie_is_never_spoken(wpctl):
+    calls, state = wpctl
+    assert volume.run({"op": "set", "percent": 70}).ok
+    assert volume.run({"op": "mute"}).ok and volume.is_muted() is True
+    state["stuck"] = True                                  # the sound system ignores us
+    out = volume.run({"op": "set", "percent": 20})
+    assert not out.ok and "didn't change" in out.spoken and "reads 70 percent" in out.cause
+    out = volume.run({"op": "unmute"})
+    assert not out.ok and "isn't unmuted" in out.spoken

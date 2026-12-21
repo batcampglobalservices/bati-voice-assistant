@@ -49,6 +49,7 @@ see [docs/CUSTOM_WAKE_WORD.md](docs/CUSTOM_WAKE_WORD.md).
 | "what time is it" / "weather in Lagos" | Local clock, weather |
 | "remember that my dog is Max" / "what do you remember" / "forget that" | Memory |
 | "what's on my screen" / "explain this error" | Screen reading (OCR, secrets are redacted first) |
+| "did that work?" / "why did that fail?" / "what went wrong?" | Answers from a record of what Bati really did and checked, not from the LLM |
 | anything else | Answered by the local LLM, with web context when useful |
 
 You can chain up to three commands: "open Spotify and play music", "set a 10 minute timer and mute".
@@ -79,7 +80,15 @@ mic -> wake word -> VAD + echo cancel -> faster-whisper -> intent routing
 | `wake.py`, `stt.py`, `tts.py`, `brain.py` | Wake word, STT, TTS, LLM |
 | `tests/` | pytest suite |
 
+### Checked results
+Bati checks that an action really happened before saying so: after "open X" it looks for the
+app's process, volume and mute are read back, alarms are confirmed registered, and Spotify's
+play state is re-read. If a check fails it says so ("I started Spotify, but I don't see it
+running"), stops any chained steps, and keeps the cause for "why did that fail?".
+
 ### Notes on alarms and Spotify
+- **Spotify from a snap** (the Ubuntu Software default) blocks other programs from controlling it over
+  D-Bus (AppArmor), so play/pause/next/what's-playing report that, and need the `.deb` or Flatpak build.
 - Alarms are systemd user timers. They survive closing Bati, but not a reboot or log-out.
   For "in 10 minutes" timers, Bati speaks the alert while it is running.
 - Spotify control talks to the running Spotify desktop app over the local D-Bus (MPRIS),

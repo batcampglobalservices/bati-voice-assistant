@@ -9,6 +9,7 @@ import logging
 import re
 import time
 from collections import deque
+from dataclasses import dataclass
 from itertools import combinations
 from collections.abc import Callable, Sequence
 
@@ -35,6 +36,15 @@ def _loggable(args: Args) -> dict[str, object]:
             for k, v in args.items()}
 
 
+@dataclass(frozen=True)
+class Record:
+    """What happened to one action: kept so Bati can answer "why did that fail?"."""
+    name: str
+    ok: bool
+    spoken: str
+    cause: str = ""
+
+
 class ActionRouter:
     def __init__(self, actions: Sequence[Action],
                  on_action: Callable[[str], None] | None = None,
@@ -42,6 +52,7 @@ class ActionRouter:
                  max_per_minute: int = MAX_PER_MINUTE,
                  sleep: Callable[[float], None] = time.sleep) -> None:
         self._sleep = sleep
+        self.history: deque[Record] = deque(maxlen=20)
         self._say: Callable[[str], None] | None = None
         self._actions = list(actions)
         self._on_action = on_action or (lambda detail: None)
@@ -49,6 +60,9 @@ class ActionRouter:
         self._max = max_per_minute
         self._recent: deque[float] = deque()
         self._pending: tuple[Action, Args, float] | None = None
+
+    def register(self, action: Action) -> None:
+        self._actions.append(action)
 
     def set_say(self, say: Callable[[str], None] | None) -> None:
         """Lets a chained command speak a step now instead of waiting for the whole chain."""
@@ -136,9 +150,10 @@ class ActionRouter:
                     self._say(" ".join(said))
                     said = []
                 self._wait_ready(action)
-            said.append(self._execute(action, args))
-            if action.name == "apps.open" and not said[-1].startswith("Opening"):
-                break                                       # it didn't open: the rest can't work
+            spoken, ok = self._run(action, args)
+            said.append(spoken)
+            if not ok:
+                break                                       # a step failed: the rest would not make sense
         return " ".join(said)
 
     def _wait_ready(self, action: Action) -> None:
@@ -160,14 +175,27 @@ class ActionRouter:
             self._recent.popleft()
         return len(self._recent) >= self._max
 
-    def _execute(self, action: Action, args: Args) -> str:
+    def _run(self, action: Action, args: Args) -> tuple[str, bool]:
+        """Run one action; returns (what to say, whether it really worked)."""
         self._recent.append(self._clock())
         try:
             outcome = action.run(args)
-        except Exception:  # noqa: BLE001 - never let an action take the session down
+        except Exception as exc:  # noqa: BLE001 - never let an action take the session down
             log.exception("ACTION %s failed args=%s", action.name, _loggable(args))
-            return "Sorry, I couldn't do that."
-        log.info("ACTION %s args=%s ok", action.name, _loggable(args))
-        if outcome.detail:
+            spoken = "Sorry, I couldn't do that."
+            self.history.append(Record(action.name, False, spoken,
+                                       f"something unexpected went wrong ({type(exc).__name__})"))
+            return spoken, False
+        if outcome.ok:
+            log.info("ACTION %s args=%s ok", action.name, _loggable(args))
+        else:
+            log.warning("ACTION %s args=%s FAILED cause=%s", action.name, _loggable(args),
+                        outcome.cause or "unknown")
+        if action.name != "diagnose":                       # asking what happened must not rewrite it
+            self.history.append(Record(action.name, outcome.ok, outcome.spoken, outcome.cause))
+        if outcome.detail and outcome.ok:
             self._on_action(outcome.detail)
-        return outcome.spoken
+        return outcome.spoken, outcome.ok
+
+    def _execute(self, action: Action, args: Args) -> str:
+        return self._run(action, args)[0]

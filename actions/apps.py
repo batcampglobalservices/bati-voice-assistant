@@ -9,7 +9,9 @@ from __future__ import annotations
 import difflib
 import os
 import re
-from collections.abc import Mapping
+import shlex
+import time
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from actions import runner
@@ -110,10 +112,87 @@ def resolve(spoken: str, table: Mapping[str, str], fuzzy: Mapping[str, str]) -> 
     return squashed[close[0]] if len(close) == 1 else None
 
 
+def _exec_program(exec_line: str) -> str:
+    """Program name from an Exec= line: skips env, VAR=x, flatpak/snap wrappers and %U codes."""
+    try:
+        words = shlex.split(exec_line)
+    except ValueError:
+        return ""
+    for w in words:
+        if w in ("env", "run", "flatpak", "snap") or "=" in w or w.startswith(("-", "%")):
+            continue
+        return os.path.basename(w).lower()
+    return ""
+
+
+def process_names(desktop_id: str, dirs: list[Path] | None = None) -> set[str]:
+    """Names a running instance of this app may go by (from its .desktop file)."""
+    names = {p for p in re.split(r"[._-]", desktop_id.lower()) if len(p) >= 4} | {desktop_id.lower()}
+    for d in (dirs if dirs is not None else _data_dirs()):
+        path = d / "applications" / f"{desktop_id}.desktop"
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        fields = dict(l.partition("=")[::2] for l in lines if "=" in l and not l.startswith(("#", "[")))
+        for value in (_exec_program(fields.get("Exec", "")), fields.get("StartupWMClass", "").lower(),
+                      fields.get("TryExec", "").rsplit("/", 1)[-1].lower()):
+            if len(value) >= 3:
+                names.add(value)
+        break
+    return {n for n in names if n not in {"flatpak", "snap", "env", "python", "python3", "bash", "sh"}}
+
+
+def process_running(names: set[str], proc: Path = Path("/proc")) -> bool:
+    """Is any process's program (or a folder on its path, like /snap/spotify/99/...) one of `names`?"""
+    me = os.getpid()
+    for entry in proc.iterdir():
+        if not entry.name.isdigit() or int(entry.name) == me:
+            continue
+        try:
+            argv0 = (entry / "cmdline").read_bytes().split(b"\0", 1)[0].decode(errors="replace").lower()
+        except OSError:
+            continue
+        parts = {p for p in argv0.split("/") if p}
+        if parts & names or os.path.basename(argv0) in names:
+            return True
+    return False
+
+
+def wait_for_app(desktop_id: str, seconds: float = 8.0, poll: float = 0.5,
+                 sleep: Callable[[float], None] = time.sleep,
+                 running: Callable[[set[str]], bool] = process_running) -> bool:
+    """Poll until the app shows up as a running process. Launching is not the same as opening."""
+    names = process_names(desktop_id)
+    waited = 0.0
+    while True:
+        if running(names):
+            return True
+        if waited >= seconds:
+            return False
+        sleep(poll)
+        waited += poll
+
+
+def explain_launch_error(text: str) -> str:
+    """A speakable reason from what the app printed, or ''."""
+    t = text.lower()
+    if any(k in t for k in ("authorization required", "cannot open display", "can't open display",
+                            "no protocol specified", "could not connect to display")):
+        return "it couldn't get permission to use the screen"
+    if "not found" in t or "no such file" in t:
+        return "its program file is missing"
+    if "permission denied" in t:
+        return "it was denied permission to start"
+    return ""
+
+
 def make_action(aliases: Mapping[str, str] | None = None,
                 is_installed=installed, launch=runner.launch,
                 discovered: Mapping[str, str] | None = None,
-                extra: Mapping[str, str] | None = None) -> Action:
+                extra: Mapping[str, str] | None = None,
+                verify: Callable[[str], bool] | None = None,
+                last_error: Callable[[], str] = lambda: "") -> Action:
     """`discovered` (from discover()) adds every installed app; it is off by default.
     `extra` (BATI_APPS) always wins."""
     table = dict(discovered or {})
@@ -135,9 +214,13 @@ def make_action(aliases: Mapping[str, str] | None = None,
         app = str(args["app"])
         desktop_id = table[app]
         if not _ID.match(desktop_id) or not is_installed(desktop_id):
-            return Outcome(f"{app.title()} isn't installed here.")
+            return Outcome(f"{app.title()} isn't installed here.", ok=False,
+                           cause=f"{app} has no launcher on this computer")
         if not launch(["gtk-launch", desktop_id]):
-            return Outcome(f"I couldn't open {app}.")
+            return Outcome(f"I couldn't open {app}.", ok=False, cause="the launch command wouldn't start")
+        if verify is not None and not verify(desktop_id):
+            why = explain_launch_error(last_error()) or "no matching program appeared within 8 seconds"
+            return Outcome(f"I started {app}, but I don't see it running.", ok=False, cause=why)
         return Outcome(f"Opening {app}.", f"open {app}")
 
     return Action("apps.open", Risk.SAFE, parse, run)

@@ -255,7 +255,16 @@ def test_filler_is_removed_only_at_the_end():
     assert strip_filler("Open Spotify for me, please.") == "Open Spotify"
     assert strip_filler("turn the volume up") == "turn the volume up"
     assert strip_filler("remind me to call now or later") == "remind me to call now or later"
-    assert ActionRouter([alarms.make_actions(lambda *a, **k: runner.Result(True, ""), lambda: NOW)[0]]) \
+    units = []
+
+    def fake(argv, timeout=5.0):
+        if argv[0] == "systemd-run":
+            units.append(next(a for a in argv if a.startswith("--unit=")).split("=")[1] + ".timer")
+        if argv[:3] == ["systemctl", "--user", "list-units"]:
+            return runner.Result(True, "\n".join(f"{u} loaded active waiting x" for u in units))
+        return runner.Result(True, "")
+
+    assert ActionRouter([alarms.make_actions(fake, lambda: NOW)[0]]) \
         .handle("set an alarm for 7 am please") == "Okay, alarm for 7 AM tomorrow."
 
 
@@ -281,11 +290,11 @@ class Fake:
         return self.checks > self.ready_after
 
     def actions(self, open_ok=True):
-        def mk(name, word, risk=Risk.SAFE, ready=None, says=None):
+        def mk(name, word, risk=Risk.SAFE, ready=None, says=None, ok=True):
             return Action(name, risk, lambda t, w=word: {} if t.strip().lower() == w else None,
-                          lambda a, n=name, s=says: (self.log.append(n), Outcome(s or f"{n} done"))[1],
+                          lambda a, n=name, s=says: (self.log.append(n), Outcome(s or f"{n} done", ok=ok))[1],
                           confirm_prompt=(lambda a: "sure?") if risk is Risk.CONFIRM else None, ready=ready)
-        return [mk("apps.open", "open spotify", says="Opening spotify." if open_ok else "Spotify isn't installed here."),
+        return [mk("apps.open", "open spotify", says="Opening spotify." if open_ok else "Spotify isn't installed here.", ok=open_ok),
                 mk("spotify", "play music", ready=self.ready, says="Playing."),
                 mk("timer", "set a timer"), mk("lock", "lock the screen", Risk.CONFIRM),
                 mk("volume", "mute")]
@@ -372,3 +381,81 @@ def test_real_spotify_readiness_and_chain_with_the_search_action(monkeypatch):
     assert act.ready() is False                               # app is up but not yet a playback device
     state["devices"] = True
     assert act.ready() is True
+
+
+# ---- Bati knows what happened (and can say so) ---------------------------------------------------------
+def test_launch_is_verified_and_a_silent_failure_is_reported_with_its_cause(menu):
+    shown = {"up": False}
+    act = apps.make_action({}, is_installed=lambda i: True, discovered=menu, launch=lambda argv: True,
+                           verify=lambda i: shown["up"],
+                           last_error=lambda: "Authorization required, but no authorization protocol specified")
+    out = act.run({"app": "spotify"})
+    assert not out.ok and out.spoken == "I started spotify, but I don't see it running."
+    assert out.cause == "it couldn't get permission to use the screen"
+    shown["up"] = True
+    assert act.run({"app": "spotify"}).ok
+
+
+def test_wait_for_app_polls_then_gives_up():
+    waited, seen = [], iter([False, False, True])
+    assert apps.wait_for_app("spotify", sleep=waited.append, running=lambda n: next(seen)) is True
+    assert waited == [0.5, 0.5]
+    waited.clear()
+    assert apps.wait_for_app("spotify", seconds=2.0, sleep=waited.append, running=lambda n: False) is False
+    assert sum(waited) == 2.0
+
+
+def test_process_names_come_from_the_launcher_file(tmp_path):
+    _desktop(tmp_path, "org.x.App.desktop",
+             "[Desktop Entry]\nType=Application\nName=X\nExec=env BAMF=1 /snap/bin/xapp --new-window %U\nStartupWMClass=XApp\n")
+    names = apps.process_names("org.x.App", [tmp_path])
+    assert {"xapp"} <= names and "env" not in names
+    proc = tmp_path / "proc"
+    (proc / "123").mkdir(parents=True)
+    (proc / "123" / "cmdline").write_bytes(b"/snap/xapp/9/usr/bin/xapp\0--flag\0")
+    (proc / "abc").mkdir()
+    assert apps.process_running({"xapp"}, proc) and not apps.process_running({"other"}, proc)
+
+
+def test_diagnose_answers_from_the_record_not_from_the_model():
+    f = Fake()
+    router = f.router()
+    from actions import diagnose
+    router.register(diagnose.make_action(lambda: router.history))
+    assert router.handle("why did that fail") == "I haven't done anything yet."
+    router.handle("open spotify")
+    assert router.handle("did that work") == "Yes. Opening spotify."
+    assert router.handle("why did that fail?") == "It didn't fail. Opening spotify."
+    bad = f.router(open_ok=False)
+    bad.register(diagnose.make_action(lambda: bad.history))
+    bad.handle("open spotify")
+    bad.history[-1] = type(bad.history[-1])("apps.open", False, "x", "it couldn't get permission to use the screen")
+    assert bad.handle("what went wrong") == "Opening the app failed because it couldn't get permission to use the screen."
+    assert bad.handle("did it work") == "No. Opening the app didn't work, because it couldn't get permission to use the screen."
+    assert len(bad.history) == 1                              # asking about it did not overwrite it
+
+
+@pytest.mark.parametrize("text", ["what happened in 1969", "why is the sky blue", "did you like the movie",
+                                  "what is wrong with my code", "why did the chicken cross the road"])
+def test_diagnose_ignores_ordinary_questions(text):
+    from actions import diagnose
+    assert diagnose.make_action(lambda: []).parse(text) is None
+
+
+def test_failed_step_stops_the_chain_and_is_recorded():
+    f = Fake()
+    r = f.router(open_ok=False)
+    assert r.handle("open spotify and play music") == "Spotify isn't installed here."
+    assert [(x.name, x.ok) for x in r.history] == [("apps.open", False)]
+
+
+def test_a_sandboxed_spotify_is_reported_as_blocked_not_as_not_running(monkeypatch):
+    # regression: the snap build refuses D-Bus calls (AppArmor); Bati used to say "isn't running"
+    deny = runner.Result(False, "", "GDBus.Error:org.freedesktop.DBus.Error.AccessDenied: An AppArmor policy prevents")
+    monkeypatch.setattr(spotify.runner, "run", lambda argv, timeout=5.0: deny)
+    out = spotify.run({"op": "now"})
+    assert not out.ok and "sandbox" in out.spoken and "snap" in out.cause
+    router = ActionRouter([spotify.ACTION])
+    router.register(__import__("actions.diagnose", fromlist=["x"]).make_action(lambda: router.history))
+    router.handle("pause the music")
+    assert "snap blocks" in router.handle("why did that fail")

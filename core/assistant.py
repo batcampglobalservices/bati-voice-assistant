@@ -232,8 +232,7 @@ class Assistant:
             b = self._ensure_loaded()
             if b.wait_for_wake is None:
                 self._emit(Message("system", "Wake word is not available."))
-                self._wake = False
-                self._emit(WakeChanged(False))
+                self._wake_ended()
                 return
             if self._wake_threshold is not None:
                 b.set_wake_threshold(self._wake_threshold)
@@ -255,8 +254,15 @@ class Assistant:
                     time.sleep(WAKE_COOLDOWN)
         except Exception as exc:  # noqa: BLE001
             self._emit(Failure(f"Wake word stopped: {exc}"))
+            self._wake_ended()
+
+    def _wake_ended(self) -> None:
+        """The wake listener is finished. Clear the flag AND the thread together, so turning
+        wake back on straight away starts a new listener instead of trusting a dying one."""
+        with self._state_lock:
             self._wake = False
-            self._emit(WakeChanged(False))
+            self._wake_thread = None
+        self._emit(WakeChanged(False))
 
     def _run(self) -> None:
         try:

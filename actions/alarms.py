@@ -132,7 +132,10 @@ def make_actions(run: Runner = runner.run,
                 "--hint=string:sound-name:alarm-clock-elapsed", "--",
                 "Bati", body.replace("&", "and")]
         if not run(argv, timeout=10.0).ok:
-            return Outcome("I couldn't set that alarm.")
+            return Outcome("I couldn't set that alarm.", ok=False, cause="the system timer service refused it")
+        if f"{unit}.timer" not in [u for u, _ in list_alarms(run)]:       # read it back
+            return Outcome("I tried, but the alarm didn't register.", ok=False,
+                           cause="the timer was created but isn't waiting")
         what = "reminder" if label else "alarm"
         return Outcome(f"Okay, {what} for {spoken_time(when, current)}.",
                        f"{what} {when:%H:%M}")
