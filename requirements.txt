@@ -1,0 +1,14 @@
+PySide6-Essentials
+faster-whisper
+piper-tts
+openwakeword
+sounddevice
+webrtcvad-wheels
+numpy
+scipy
+ollama
+ddgs
+rapidocr-onnxruntime
+opencv-python-headless
+pillow
+httpx
