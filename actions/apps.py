@@ -6,6 +6,7 @@ started is always `gtk-launch <desktop-id>` with an id from this list.
 """
 from __future__ import annotations
 
+import difflib
 import os
 import re
 from collections.abc import Mapping
@@ -23,7 +24,7 @@ DEFAULT_ALIASES: dict[str, str] = {
 }
 _ID = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 _OPEN = re.compile(PREFIX + r"(?:open|launch|start|run)\s+(?:up\s+)?(?:the\s+|my\s+)?"
-                   r"(?P<app>[a-z][a-z ]{1,30}?)(?:\s+app(?:lication)?)?$")
+                   r"(?P<app>[a-z][a-z ]{1,30}?)(?:\s+app(?:lication)?)?(?:\s+up)?$")
 
 
 def parse_extra(spec: str) -> dict[str, str]:
@@ -101,7 +102,12 @@ def resolve(spoken: str, table: Mapping[str, str], fuzzy: Mapping[str, str]) -> 
     if len(spoken) < 4:
         return None
     hits = {n for n in fuzzy if n.startswith(spoken + " ") or n.endswith(" " + spoken)}
-    return hits.pop() if len(hits) == 1 else None
+    if len(hits) == 1:
+        return hits.pop()
+    # small hearing slips ("spotty fy" for Spotify): one clearly-closest app name, spaces ignored
+    squashed = {n.replace(" ", ""): n for n in table if len(n) >= 5}
+    close = difflib.get_close_matches(spoken.replace(" ", ""), list(squashed), n=2, cutoff=0.8)
+    return squashed[close[0]] if len(close) == 1 else None
 
 
 def make_action(aliases: Mapping[str, str] | None = None,

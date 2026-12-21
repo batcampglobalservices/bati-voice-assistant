@@ -467,3 +467,19 @@ def test_actions_button_reflects_and_requests_the_toggle(tmp_path):
     assert asked == [False]
     w.set_actions(False)
     assert w._act_btn.text() == "ACTIONS: OFF"
+
+
+def test_runner_passes_the_display_auth_that_gui_apps_need(monkeypatch):
+    # regression: without XAUTHORITY, Electron/snap apps (Spotify) silently never opened
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen.update(kw)
+        class P: returncode, stdout = 0, ""
+        return P()
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setenv("XAUTHORITY", "/run/user/1000/.mutter-Xwaylandauth.X")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "nope")
+    runner.run(["gtk-launch", "spotify_spotify"])
+    assert seen["env"]["XAUTHORITY"].endswith("Xwaylandauth.X") and "AWS_SECRET_ACCESS_KEY" not in seen["env"]

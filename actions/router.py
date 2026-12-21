@@ -11,6 +11,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Sequence
 
+from actions.common import strip_filler
 from actions.types import Action, Args, Risk
 
 log = logging.getLogger("bati.actions")
@@ -66,6 +67,7 @@ class ActionRouter:
                 log.info("ACTION %s cancelled by user", action.name)
                 return "Okay, cancelled."
             # anything else is simply a new request
+        text = strip_filler(text)
         for action in self._actions:
             args = action.parse(text)
             if args is None:

@@ -16,7 +16,11 @@ ALLOWED_PROGRAMS = frozenset({"wpctl", "gtk-launch", "loginctl", "gdbus", "syste
                               "systemctl"})
 _ENV_KEEP = ("PATH", "HOME", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
              "DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_ID", "XDG_SESSION_TYPE",
-             "XDG_DATA_DIRS", "XDG_CURRENT_DESKTOP")
+             "XDG_DATA_DIRS", "XDG_CURRENT_DESKTOP",
+             # GUI apps started from here: Electron and snap apps (Spotify, Chrome, VS Code)
+             # run on X11/Xwayland and silently fail to open without XAUTHORITY
+             "XAUTHORITY", "XDG_SESSION_DESKTOP", "XDG_DATA_HOME", "XDG_CONFIG_HOME",
+             "XDG_CONFIG_DIRS", "USER", "LOGNAME")
 
 
 class NotAllowed(Exception):

@@ -220,3 +220,40 @@ def test_router_routes_new_commands_before_timers_and_leaves_chat_alone():
     assert {"alarm.set", "alarm.cancel", "spotify", "apps.open", "timer.set"} <= set(router.names)
     assert router.names.index("alarm.cancel") < router.names.index("timer.cancel")
     assert router.handle("tell me a joke") is None and router.handle("play something sad") is None
+
+
+# ---- natural phrasing (regression: "open Spotify please" fell through to the LLM) ----------------
+@pytest.fixture
+def opener(menu):
+    launched = []
+    act = apps.make_action({}, is_installed=lambda i: True, discovered=menu,
+                           launch=lambda argv: launched.append(argv) or True)
+    return ActionRouter([act]), launched
+
+
+@pytest.mark.parametrize("text", [
+    "open spotify please", "Can you open Spotify for me?", "Open Spotify, please.", "open spotify now",
+    "I want to open spotify", "I'd like you to open spotify", "launch spotify on my computer",
+    "start spotify up", "go ahead and open spotify", "open spotify right now thank you",
+    "open spotifi", "open spottyfy",                                   # small mishearings
+])
+def test_polite_and_chatty_open_requests_still_open_the_app(opener, text):
+    router, launched = opener
+    assert router.handle(text) == "Opening spotify.", text
+    assert launched[-1] == ["gtk-launch", "spotify"]
+
+
+@pytest.mark.parametrize("text", ["open a bank account", "open the pod bay doors", "open sesame",
+                                  "open music", "I want to open a window", "open spot"])
+def test_chatty_phrasing_does_not_make_ordinary_speech_an_action(opener, text):
+    router, launched = opener
+    assert router.handle(text) is None and launched == []
+
+
+def test_filler_is_removed_only_at_the_end():
+    from actions.common import strip_filler
+    assert strip_filler("Open Spotify for me, please.") == "Open Spotify"
+    assert strip_filler("turn the volume up") == "turn the volume up"
+    assert strip_filler("remind me to call now or later") == "remind me to call now or later"
+    assert ActionRouter([alarms.make_actions(lambda *a, **k: runner.Result(True, ""), lambda: NOW)[0]]) \
+        .handle("set an alarm for 7 am please") == "Okay, alarm for 7 AM tomorrow."
