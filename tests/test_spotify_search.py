@@ -1,0 +1,189 @@
+"""Spotify song search: parsing, token handling, search choice and playback calls."""
+import base64
+import hashlib
+import json
+import os
+import stat
+
+import pytest
+
+from actions import spotify_api as api
+from actions import spotify_auth, spotify_search as ss
+from actions.router import ActionRouter
+
+TRACK = "spotify:track:" + "a" * 22
+ALBUM = "spotify:album:" + "b" * 22
+ARTIST = "spotify:artist:" + "c" * 22
+LIST = "spotify:playlist:" + "d" * 22
+
+
+@pytest.mark.parametrize("text,expect", [
+    ("play Bohemian Rhapsody by Queen", {"query": "bohemian rhapsody queen", "kind": "auto"}),
+    ("Play the album Thriller on Spotify.", {"query": "thriller", "kind": "album"}),
+    ("play the song Blinding Lights", {"query": "blinding lights", "kind": "track"}),
+    ("play some Taylor Swift", {"query": "taylor swift", "kind": "artist"}),
+    ("play my workout playlist", {"query": "workout", "kind": "playlist"}),
+    ("please play don't stop believin' for me", {"query": "don't stop believin'", "kind": "auto"}),
+])
+def test_search_phrases(text, expect):
+    assert ss.parse(text) == expect
+
+
+@pytest.mark.parametrize("text", ["play", "play music", "play something", "play it again", "play the next song",
+                                  "play chess", "play 123", "open spotify", "what's playing",
+                                  "play " + "x" * 100, "I want to play"])
+def test_not_searches(text):
+    assert ss.parse(text) is None
+
+
+def test_odd_characters_never_reach_the_query():
+    assert ss.parse("play hello; rm -rf / $(reboot)")["query"] == "hello rm rf reboot"
+
+
+# ---- choosing a result ---------------------------------------------------------------------
+DATA = {"tracks": {"items": [{"name": "Bohemian Rhapsody", "uri": TRACK, "artists": [{"name": "Queen"}]}]},
+        "artists": {"items": [{"name": "Queen", "uri": ARTIST}]},
+        "albums": {"items": [{"name": "Thriller", "uri": ALBUM, "artists": [{"name": "Michael Jackson"}]}]},
+        "playlists": {"items": [None, {"name": "Workout Mix", "uri": LIST}]}}
+
+
+def test_pick_prefers_an_exact_artist_then_the_track():
+    assert ss.pick(DATA, "queen", "auto") == (ARTIST, "Playing Queen.")
+    assert ss.pick(DATA, "bohemian rhapsody queen", "auto") == (TRACK, "Playing Bohemian Rhapsody by Queen.")
+    assert ss.pick(DATA, "thriller", "album") == (ALBUM, "Playing the album Thriller by Michael Jackson.")
+    assert ss.pick(DATA, "workout", "playlist") == (LIST, "Playing the playlist Workout Mix.")   # null entries skipped
+    assert ss.pick({"tracks": {"items": []}}, "x", "auto") is None
+
+
+def test_malformed_uris_are_never_played():
+    bad = {"tracks": {"items": [{"name": "x", "uri": "spotify:track:../../etc", "artists": []},
+                                {"name": "y", "uri": "https://evil.example/x", "artists": []}]}}
+    assert ss.pick(bad, "x", "auto") is None
+
+
+# ---- API client (fake HTTP) ---------------------------------------------------------------
+class FakeHttp:
+    def __init__(self, routes):
+        self.routes, self.calls = routes, []
+
+    def __call__(self, method, url, headers, body):
+        self.calls.append((method, url, headers, body))
+        for (m, frag), reply in self.routes.items():
+            if m == method and frag in url:
+                return reply(body) if callable(reply) else reply
+        return 404, {}
+
+
+def tokens(tmp_path, expires=10_000.0, refresh="r1"):
+    p = tmp_path / "spotify.json"
+    api.save_tokens({"access_token": "A1", "refresh_token": refresh, "expires_at": expires}, p)
+    return p
+
+
+def test_tokens_are_saved_private(tmp_path):
+    p = tokens(tmp_path)
+    assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
+
+
+def test_expired_token_is_refreshed_and_saved(tmp_path):
+    p = tokens(tmp_path, expires=100.0)
+    http = FakeHttp({("POST", "api/token"): (200, {"access_token": "A2", "expires_in": 3600}),
+                     ("GET", "/search"): (200, DATA)})
+    client = api.SpotifyAPI("cid", http, p, clock=lambda: 1000.0)
+    client.search("queen")
+    refresh = next(c for c in http.calls if "api/token" in c[1])
+    assert b"grant_type=refresh_token" in refresh[3] and b"client_id=cid" in refresh[3]
+    assert http.calls[-1][2]["Authorization"] == "Bearer A2"
+    saved = json.loads(p.read_text())
+    assert saved["refresh_token"] == "r1" and saved["access_token"] == "A2"      # old refresh token kept
+    assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
+
+
+def test_missing_or_rejected_login_gives_a_speakable_error(tmp_path):
+    with pytest.raises(api.SpotifyError, match="isn't set up"):
+        api.SpotifyAPI("cid", FakeHttp({}), tmp_path / "none.json").search("x")
+    http = FakeHttp({("GET", "/search"): (401, {})})
+    with pytest.raises(api.SpotifyError, match="login has expired"):
+        api.SpotifyAPI("cid", http, tokens(tmp_path), clock=lambda: 0.0).search("x")
+
+
+def devices(*ds):
+    return {("GET", "/me/player/devices"): (200, {"devices": list(ds)})}
+
+
+def test_play_uses_the_active_device_and_right_payload(tmp_path):
+    played = {}
+    http = FakeHttp({**devices({"id": "pc", "type": "Computer", "is_active": False},
+                               {"id": "phone", "type": "Smartphone", "is_active": True}),
+                     ("PUT", "/me/player/play"): lambda b: (played.update(body=json.loads(b)) or (204, {}))})
+    client = api.SpotifyAPI("cid", http, tokens(tmp_path), clock=lambda: 0.0)
+    client.play(TRACK)
+    assert played["body"] == {"uris": [TRACK]} and "device_id=phone" in http.calls[-1][1]
+    client.play(ALBUM)
+    assert played["body"] == {"context_uri": ALBUM}
+
+
+def test_play_falls_back_to_this_computer_and_reports_problems(tmp_path):
+    http = FakeHttp({**devices({"id": "tv", "type": "TV", "is_active": False},
+                               {"id": "pc", "type": "Computer", "is_active": False},
+                               {"id": "locked", "type": "Computer", "is_active": True, "is_restricted": True}),
+                     ("PUT", "/me/player/play"): (204, {})})
+    api.SpotifyAPI("cid", http, tokens(tmp_path), clock=lambda: 0.0).play(TRACK)
+    assert "device_id=pc" in http.calls[-1][1]
+    none = FakeHttp(devices())
+    with pytest.raises(api.SpotifyError, match="Open Spotify"):
+        api.SpotifyAPI("cid", none, tokens(tmp_path), clock=lambda: 0.0).play(TRACK)
+    premium = FakeHttp({**devices({"id": "pc", "type": "Computer", "is_active": True}),
+                        ("PUT", "/me/player/play"): (403, {})})
+    with pytest.raises(api.SpotifyError, match="Premium"):
+        api.SpotifyAPI("cid", premium, tokens(tmp_path), clock=lambda: 0.0).play(TRACK)
+
+
+# ---- the voice action end to end ---------------------------------------------------------------------
+class FakeAPI:
+    def __init__(self, data=DATA, error=None):
+        self.data, self.error, self.played, self.queries = data, error, [], []
+
+    def search(self, q):
+        self.queries.append(q)
+        if self.error:
+            raise self.error
+        return self.data
+
+    def play(self, uri):
+        self.played.append(uri)
+
+
+def test_voice_search_plays_the_best_match():
+    fake = FakeAPI()
+    router = ActionRouter([ss.make_action("cid", lambda cid: fake)])
+    assert router.handle("play Bohemian Rhapsody by Queen") == "Playing Bohemian Rhapsody by Queen."
+    assert fake.played == [TRACK] and fake.queries == ["bohemian rhapsody queen"]
+    assert router.handle("tell me a joke") is None
+
+
+def test_voice_search_failures_are_spoken_not_raised():
+    r = lambda api_: ActionRouter([ss.make_action("cid", lambda cid: api_)]).handle("play Queen")
+    assert r(FakeAPI(data={})) == "I couldn't find queen on Spotify."
+    assert r(FakeAPI(error=api.SpotifyError("Spotify Premium is needed to play songs from here."))) \
+        == "Spotify Premium is needed to play songs from here."
+
+
+def test_search_is_only_registered_when_a_client_id_is_set(monkeypatch):
+    import config
+    from actions.builtin import build_router
+    from actions.timers import TimerService
+    monkeypatch.setattr(config, "SPOTIFY_CLIENT_ID", "")
+    assert "spotify.search" not in build_router(TimerService()).names
+    monkeypatch.setattr(config, "SPOTIFY_CLIENT_ID", "cid")
+    assert "spotify.search" in build_router(TimerService()).names
+
+
+# ---- login helpers ---------------------------------------------------------------------------------------
+def test_pkce_challenge_matches_the_verifier_and_url_has_no_secret():
+    verifier, challenge = spotify_auth.pkce_pair()
+    expected = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    assert challenge == expected and len(verifier) >= 43
+    url = spotify_auth.authorize_url("cid", challenge, "st")
+    assert "code_challenge_method=S256" in url and "client_id=cid" in url and "secret" not in url
+    assert "127.0.0.1%3A8888%2Fcallback" in url

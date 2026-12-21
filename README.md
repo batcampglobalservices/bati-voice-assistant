@@ -44,6 +44,7 @@ see [docs/CUSTOM_WAKE_WORD.md](docs/CUSTOM_WAKE_WORD.md).
 | "remind me at 3 pm to call Sam" | Clock-time reminder, same as above. "What alarms do I have?", "cancel my alarms" |
 | "pause the music" / "play music" / "next song" / "previous song" | Controls the Spotify desktop app |
 | "what's playing" / "what song is this" | Reads the current Spotify track |
+| "play Bohemian Rhapsody by Queen" / "play the album Thriller" / "play some Taylor Swift" | Searches Spotify and plays it (opt-in, see below) |
 | "lock the screen" | Locks the session |
 | "what time is it" / "weather in Lagos" | Local clock, weather |
 | "remember that my dog is Max" / "what do you remember" / "forget that" | Memory |
@@ -77,7 +78,20 @@ mic -> wake word -> VAD + echo cancel -> faster-whisper -> intent routing
 - Alarms are systemd user timers. They survive closing Bati, but not a reboot or log-out.
   For "in 10 minutes" timers, Bati speaks the alert while it is running.
 - Spotify control talks to the running Spotify desktop app over the local D-Bus (MPRIS),
-  with no login and no network. It cannot yet search for a specific song.
+  with no login and no network.
+
+### Spotify song search (optional, needs Premium and internet)
+Playing a specific song uses Spotify's Web API, so it is off until you set it up. You use
+your own free Spotify developer app, so there is no shared key and no client secret.
+
+1. Create an app at <https://developer.spotify.com/dashboard> and add the Redirect URI
+   `http://127.0.0.1:8888/callback`. Copy its Client ID.
+2. Add it to `~/.config/bati/bati.env`: `BATI_SPOTIFY_CLIENT_ID=your_client_id`
+3. Log in once: `.venv/bin/python -m actions.spotify_auth` and approve in the browser.
+4. Open the Spotify desktop app and restart Bati. Say "play Hello by Adele".
+
+What you say after "play" is sent to Spotify as the search text. Tokens are stored in
+`~/.config/bati/spotify.json` (mode 600) and never leave your machine except to Spotify.
 
 ## Configuration
 
@@ -99,6 +113,7 @@ All options are in [config.py](config.py). The main ones:
 | `BATI_ACTIONS` | `1` | `0` disables all voice actions |
 | `BATI_APPS` | | Extra or overriding apps, e.g. `code=code,music=rhythmbox` |
 | `BATI_APP_DISCOVERY` | `1` | `0` limits "open ..." to a few built-in apps plus `BATI_APPS` |
+| `BATI_SPOTIFY_CLIENT_ID` | | Enables "play <song>" (see Spotify song search above) |
 | `BATI_SCREEN` | `1` | `0` removes screen reading |
 | `BATI_PET` | `1` | `0` hides the desktop pet |
 | `BATI_SILENCE_TIMEOUT` | `18` | Seconds of silence before standby |

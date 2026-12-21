@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import config
-from actions import alarms, apps, lock, spotify, status, timers, volume
+from actions import alarms, apps, lock, spotify, spotify_search, status, timers, volume
 from actions.router import ActionRouter
 from actions.timers import TimerService
 
@@ -17,6 +17,7 @@ def build_router(service: TimerService,
         *timers.make_actions(service),
         volume.ACTION,
         spotify.ACTION,
+        *([spotify_search.make_action(config.SPOTIFY_CLIENT_ID)] if config.SPOTIFY_CLIENT_ID else []),
         status.ACTION,
         apps.make_action(discovered=discovered, extra=apps.parse_extra(config.EXTRA_APPS)),
         lock.ACTION,

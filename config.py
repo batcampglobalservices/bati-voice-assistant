@@ -82,3 +82,8 @@ WAKE_REPLY = os.environ.get("BATI_WAKE_REPLY", "chime").lower()
 SCREEN = os.environ.get("BATI_SCREEN", "1") != "0"
 # Most characters of screen text handed to the model (about 4 chars per token).
 SCREEN_CHARS = int(os.environ.get("BATI_SCREEN_CHARS", "1000"))
+
+# Spotify song search ("play Bohemian Rhapsody"). Off unless you set your own Spotify
+# app's Client ID (no secret needed), then run: .venv/bin/python -m actions.spotify_auth
+# Needs Spotify Premium and internet. Transport controls ("pause", "next") work without it.
+SPOTIFY_CLIENT_ID = os.environ.get("BATI_SPOTIFY_CLIENT_ID", "").strip()
