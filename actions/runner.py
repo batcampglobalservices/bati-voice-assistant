@@ -13,8 +13,9 @@ from pathlib import Path
 
 # gdbus (Spotify transport) and systemd-run/systemctl (alarms) are only ever called
 # from actions/spotify.py and actions/alarms.py with fixed argv templates.
+# xdg-open is only used by spotify_search with a spotify:search: link built from letters/digits.
 ALLOWED_PROGRAMS = frozenset({"wpctl", "gtk-launch", "loginctl", "gdbus", "systemd-run",
-                              "systemctl"})
+                              "systemctl", "xdg-open"})
 _ENV_KEEP = ("PATH", "HOME", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
              "DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_ID", "XDG_SESSION_TYPE",
              "XDG_DATA_DIRS", "XDG_CURRENT_DESKTOP",
@@ -54,7 +55,7 @@ def run(argv: list[str], timeout: float = 5.0) -> Result:
                               timeout=timeout, env=_env(), stdin=subprocess.DEVNULL)
     except (subprocess.TimeoutExpired, OSError):
         return Result(False, "")
-    return Result(done.returncode == 0, done.stdout.strip(), (done.stderr or "").strip()[-300:])
+    return Result(done.returncode == 0, done.stdout.strip(), (done.stderr or "").strip()[:400])   # the error name is at the START
 
 
 def _err_path() -> Path:

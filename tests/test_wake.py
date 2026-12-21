@@ -245,3 +245,15 @@ def test_near_misses_are_logged_with_a_number_only_and_not_spammed(caplog):
         note(0.80, 4.0)                      # a real wake is not a near miss
     lines = [r.getMessage() for r in caplog.records]
     assert lines == ["WAKE near miss: score 0.31, needs 0.50", "WAKE near miss: score 0.45, needs 0.50"]
+
+
+def test_microphone_counts_frames_it_had_to_drop():
+    import numpy as np
+    from audio_in import MicStream
+    mic = MicStream()
+    block = np.zeros((480, 1), dtype=np.int16)
+    for _ in range(300):
+        mic._on_audio(block, 480, None, None)
+    assert mic.dropped == 0 and mic.backlog == 300
+    mic._on_audio(block, 480, None, None)
+    assert mic.dropped == 1 and mic.backlog == 300

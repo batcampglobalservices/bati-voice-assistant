@@ -103,17 +103,33 @@ class WakeDetector:
         self.reset()
         pending = np.zeros(0, dtype=np.int16)
         seen = 0
+        worst, last_warn = 0, -60.0
         with MicStream() as mic:
-            while not should_stop():
-                chunk = mic.read(timeout=0.2)
-                if chunk is None:
-                    continue
-                pending = np.concatenate([pending, chunk])
-                while len(pending) >= FRAME_SAMPLES:
-                    frame, pending = pending[:FRAME_SAMPLES], pending[FRAME_SAMPLES:]
-                    seen += 1
-                    if self.feed(frame) and seen > WARMUP_FRAMES:
-                        return True
+            log.info("WAKE listening (threshold %.2f)", self.threshold)
+            try:
+                while not should_stop():
+                    chunk = mic.read(timeout=0.2)
+                    if chunk is None:
+                        continue
+                    backlog = getattr(mic, "backlog", 0)         # diagnostics must never break listening
+                    worst = max(worst, backlog)
+                    now = time.monotonic()
+                    if backlog > 20 and now - last_warn > 30:     # > 0.6 s behind real time
+                        last_warn = now
+                        log.warning("WAKE listener is %d ms behind the microphone (CPU busy?)",
+                                    backlog * 30)
+                    pending = np.concatenate([pending, chunk])
+                    while len(pending) >= FRAME_SAMPLES:
+                        frame, pending = pending[:FRAME_SAMPLES], pending[FRAME_SAMPLES:]
+                        seen += 1
+                        if self.feed(frame) and seen > WARMUP_FRAMES:
+                            log.info("WAKE heard: score %.2f", self.last_score)
+                            return True
+            finally:
+                dropped = getattr(mic, "dropped", 0)
+                if dropped or worst > 20:
+                    log.warning("WAKE audio trouble: %d frames dropped, worst backlog %d ms",
+                                dropped, worst * 30)
         return False
 
 

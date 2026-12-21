@@ -21,6 +21,12 @@ class MicStream:
     def __init__(self) -> None:
         self._q: queue.Queue[np.ndarray] = queue.Queue(maxsize=300)
         self._stream: sd.InputStream | None = None
+        self.dropped = 0                   # frames lost because the reader fell behind
+
+    @property
+    def backlog(self) -> int:
+        """Frames waiting to be read (each 30 ms). Large = the reader is starved of CPU."""
+        return self._q.qsize()
 
     def __enter__(self) -> "MicStream":
         with audio_guard.LOCK:                 # never open while another thread opens/closes
@@ -47,7 +53,7 @@ class MicStream:
         try:
             self._q.put_nowait(indata[:, 0].copy())
         except queue.Full:
-            pass  # reader fell behind; drop rather than block the audio thread
+            self.dropped += 1  # reader fell behind; drop rather than block the audio thread
 
     def read(self, timeout: float = 0.5) -> np.ndarray | None:
         try:

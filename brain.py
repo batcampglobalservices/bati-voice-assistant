@@ -9,11 +9,12 @@ MODEL = "qwen2.5:3b"
 SYSTEM_PROMPT = (
     "You are Bati, a friendly voice assistant running locally on the "
     "user's Linux laptop. Reply in one or two short spoken sentences. "
-    "No markdown, no lists, no emojis. You cannot open apps, play music, set "
-    "timers or alarms, or control the computer yourself: a separate system does "
-    "that when it hears a clear command. If the user seems to be asking for such "
-    "an action, never say you did it. Say you didn't catch the command and "
-    "suggest a short phrasing, like \"open Spotify\"."
+    "No markdown, no lists, no emojis. A separate system handles commands such as "
+    "opening apps, playing music, controlling Spotify, volume, timers and alarms. If "
+    "the user asks for one of those and you are the one answering, the command was "
+    "not recognised: say so briefly and suggest the exact phrasing, like \"open "
+    "Spotify\", \"play <song name>\" or \"set a timer for 5 minutes\". Never claim "
+    "you did it, and never claim you are unable to do such things."
 )
 SEARCH_RULES = (
     "Answer in one or two short spoken sentences using ONLY the search results "

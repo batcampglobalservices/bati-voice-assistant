@@ -320,3 +320,37 @@ def test_web_client_is_wired_only_when_a_client_id_is_set(monkeypatch):
         monkeypatch.setattr(config, "SPOTIFY_CLIENT_ID", cid)
         build_router(TimerService()).handle("pause the music")
         assert (seen[-1] is not None) is expect_web
+
+
+# ---- no Spotify login: "play X" opens a search instead of failing (regression: the LLM made excuses) ----
+def test_without_login_play_opens_a_spotify_search_and_says_exactly_that():
+    sent = []
+    act = ss.make_fallback(launch=lambda argv: sent.append(argv) or True, wait=lambda i: True, has_opener=lambda: True)
+    args = act.parse("Play Blood Twist by Bruno Mars")
+    out = act.run(args)
+    assert sent == [["xdg-open", "spotify:search:blood%20twist%20bruno%20mars"]]
+    assert out.ok and "opened a Spotify search for blood twist bruno mars" in out.spoken and "Press play" in out.spoken
+
+
+def test_fallback_never_puts_odd_characters_in_the_link_and_reports_failures():
+    sent = []
+    act = ss.make_fallback(launch=lambda argv: sent.append(argv) or True, wait=lambda i: True, has_opener=lambda: True)
+    act.run(act.parse("play hello; rm -rf / $(reboot) don't stop"))
+    assert sent[0] == ["xdg-open", "spotify:search:hello%20rm%20rf%20reboot%20don%27t%20stop"]
+    bad = ss.make_fallback(launch=lambda a: True, wait=lambda i: False, has_opener=lambda: True).run({"query": "x y", "kind": "auto"})
+    assert not bad.ok and "don't see it running" in bad.spoken
+    nope = ss.make_fallback(launch=lambda a: False, wait=lambda i: True, has_opener=lambda: True).run({"query": "x y", "kind": "auto"})
+    assert not nope.ok and "couldn't open" in nope.spoken
+    assert not ss.make_fallback(has_opener=lambda: False).run({"query": "x y", "kind": "auto"}).ok
+
+
+def test_play_requests_never_fall_through_to_the_llm(monkeypatch):
+    import config
+    from actions.builtin import build_router
+    from actions.timers import TimerService
+    monkeypatch.setattr(config, "SPOTIFY_CLIENT_ID", "")
+    router = build_router(TimerService())
+    assert "spotify.open_search" in router.names and "spotify.search" not in router.names
+    assert router.names.index("spotify") < router.names.index("spotify.open_search")   # transport first
+    assert router.handle("play the current song") is not None       # transport, not a search for "current song"
+    assert router.history[-1].name == "spotify"

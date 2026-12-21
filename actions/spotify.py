@@ -24,6 +24,9 @@ _METHODS = {"play": "Play", "pause": "Pause", "next": "Next", "previous": "Previ
 _THING = r"(?:the |my |some )?(?:music|song|songs|track|playback|spotify)"
 _PAUSE = re.compile(PREFIX + rf"(?:pause|stop) {_THING}(?: for now)?$|" + PREFIX + r"pause$")
 _PLAY = re.compile(PREFIX + rf"(?:play|resume|continue|unpause) {_THING}$")
+_PLAY_BARE = re.compile(PREFIX + r"(?:play|resume|continue|unpause)"
+                        r"(?: (?:it|that|this|(?:the |this |that )?(?:current |same |last )?(?:song|track)|where i left off))?"
+                        r"(?: again)?$")
 _NEXT = re.compile(PREFIX + r"(?:(?:play )?(?:the )?next (?:song|track)|skip(?: this| the| to the next)? (?:song|track)"
                    r"|skip to the next one)$")
 _PREV = re.compile(PREFIX + r"(?:(?:play )?(?:the )?(?:previous|last) (?:song|track)"
@@ -38,7 +41,7 @@ def parse(text: str) -> Args | None:
     t = norm(text)
     if _PAUSE.match(t):
         return {"op": "pause"}
-    if _PLAY.match(t):
+    if _PLAY.match(t) or _PLAY_BARE.match(t):
         return {"op": "play"}
     if _NEXT.match(t):
         return {"op": "next"}
@@ -88,6 +91,7 @@ def running() -> bool:
 
 
 BLOCKED = "blocked"
+NO_ANSWER = "no answer"
 
 
 def _status() -> str | None:
@@ -95,6 +99,8 @@ def _status() -> str | None:
     r = _get("PlaybackStatus")
     if not r.ok and ("AccessDenied" in r.stderr or "AppArmor" in r.stderr):
         return BLOCKED
+    if not r.ok and running():                       # it is on the bus but won't talk to us
+        return NO_ANSWER
     m = re.search(r"'(Playing|Paused|Stopped)'", r.stdout) if r.ok else None
     return m.group(1) if m else None
 
@@ -138,9 +144,12 @@ def run(args: Args, web=None) -> Outcome:
     """`web`: a Spotify Web API client, or None. Local MPRIS is tried first (no network)."""
     op = str(args["op"])
     status = _status()
-    if status == BLOCKED or status is None:
+    if status in (BLOCKED, NO_ANSWER) or status is None:
         if web is not None:
             return _run_web(op, web)
+        if status == NO_ANSWER:
+            return Outcome("Spotify is running but isn't answering me.", ok=False,
+                           cause="Spotify is on the system but didn't respond to the control request")
         if status == BLOCKED:
             return Outcome("Spotify's sandbox won't let me control it.", ok=False,
                            cause="the Spotify snap blocks other programs from controlling it. Set up "

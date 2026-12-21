@@ -8,10 +8,12 @@ only spoken, and only well-formed Spotify URIs are ever used to start playback.
 from __future__ import annotations
 
 import re
+import shutil
 import time
+import urllib.parse
 from collections.abc import Callable
 
-from actions import spotify
+from actions import apps, runner, spotify
 from actions.common import PREFIX, norm
 from actions.spotify_api import SpotifyAPI, SpotifyError
 from actions.types import Action, Args, Outcome, Risk
@@ -111,3 +113,26 @@ def make_action(client_id: str, api_factory: Callable[[str], SpotifyAPI] = Spoti
             return True        # not a startup problem: let run() report it
 
     return Action("spotify.search", Risk.SAFE, parse, run, ready=ready)
+
+
+def make_fallback(launch=runner.launch, wait=apps.wait_for_app, has_opener=lambda: shutil.which("xdg-open") is not None) -> Action:
+    """No Spotify login set up: "play X" opens Spotify's search for X instead of failing.
+
+    It cannot press play for you, and it says so. Only a spotify:search: link made of the
+    already-cleaned letters and digits of the query is ever passed to xdg-open.
+    """
+    def run(args: Args) -> Outcome:
+        query = str(args["query"])
+        if not has_opener():
+            return Outcome("I can't open Spotify searches on this computer.", ok=False,
+                           cause="xdg-open is not installed")
+        uri = "spotify:search:" + urllib.parse.quote(query, safe="")
+        if not launch(["xdg-open", uri]):
+            return Outcome("I couldn't open Spotify.", ok=False, cause="the open command wouldn't start")
+        if not wait("spotify"):
+            return Outcome("I tried to open Spotify's search, but I don't see it running.", ok=False,
+                           cause="no Spotify program appeared within 8 seconds")
+        return Outcome(f"I opened a Spotify search for {query}. Press play on the top result.",
+                       f"spotify search opened: {query}")
+
+    return Action("spotify.open_search", Risk.SAFE, parse, run)

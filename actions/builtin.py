@@ -19,7 +19,8 @@ def build_router(service: TimerService,
         volume.ACTION,
         spotify.make_action(
             (lambda: SpotifyAPI(config.SPOTIFY_CLIENT_ID)) if config.SPOTIFY_CLIENT_ID else None),
-        *([spotify_search.make_action(config.SPOTIFY_CLIENT_ID)] if config.SPOTIFY_CLIENT_ID else []),
+        (spotify_search.make_action(config.SPOTIFY_CLIENT_ID) if config.SPOTIFY_CLIENT_ID
+         else spotify_search.make_fallback()),
         status.ACTION,
         apps.make_action(discovered=discovered, extra=apps.parse_extra(config.EXTRA_APPS),
                          verify=apps.wait_for_app, last_error=runner.last_launch_error),

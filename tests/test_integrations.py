@@ -83,7 +83,9 @@ def mpris(monkeypatch):
 
 @pytest.mark.parametrize("text,op", [
     ("pause the music", "pause"), ("Pause.", "pause"), ("pause spotify", "pause"), ("stop the music", "pause"),
-    ("play music", "play"), ("resume the music", "play"), ("play spotify", "play"), ("continue playback", "play"),
+    ("play music", "play"), ("resume the music", "play"), ("play", "play"), ("Play the current song.", "play"),
+    ("resume", "play"), ("play it", "play"), ("play that song again", "play"), ("play where I left off", "play"),
+    ("resume the music", "play"), ("play spotify", "play"), ("continue playback", "play"),
     ("next song", "next"), ("skip this song", "next"), ("play the next track", "next"),
     ("previous song", "previous"), ("go back a song", "previous"),
     ("what's playing", "now"), ("what song is this", "now"), ("who sings this", "now"),
@@ -92,7 +94,7 @@ def test_spotify_phrases(text, op):
     assert spotify.parse(text) == {"op": op}
 
 
-@pytest.mark.parametrize("text", ["stop", "play", "skip", "play the piano", "pause the game",
+@pytest.mark.parametrize("text", ["stop", "skip", "play the piano", "pause the game",
                                   "open spotify", "play bohemian rhapsody", "next", "what's playing at the cinema tonight"])
 def test_spotify_ignores_other_speech(text):
     assert spotify.parse(text) is None
@@ -459,3 +461,33 @@ def test_a_sandboxed_spotify_is_reported_as_blocked_not_as_not_running(monkeypat
     router.register(__import__("actions.diagnose", fromlist=["x"]).make_action(lambda: router.history))
     router.handle("pause the music")
     assert "snap blocks" in router.handle("why did that fail")
+
+
+def test_blocked_is_recognised_even_when_the_error_text_is_long(monkeypatch):
+    # regression: only the END of stderr was kept, so "AccessDenied: AppArmor..." was cut off and
+    # Bati said "Spotify isn't running" while Spotify was running (just refusing us)
+    long_err = ("GDBus.Error:org.freedesktop.DBus.Error.AccessDenied: An AppArmor policy prevents this sender "
+                "from sending this message to this recipient; " + "x" * 900)
+    seen = {}
+
+    def fake_run(argv, timeout=5.0):
+        class P: returncode, stdout, stderr = 1, "", long_err
+        seen["p"] = P
+        return P
+
+    monkeypatch.setattr(runner.subprocess, "run", lambda argv, **kw: fake_run(argv))
+    res = runner.run(["gdbus", "call"])
+    assert "AccessDenied" in res.stderr and len(res.stderr) <= 400
+    monkeypatch.setattr(spotify.runner, "run", lambda argv, timeout=5.0: res)
+    out = spotify.run({"op": "play"})
+    assert "sandbox" in out.spoken and "isn't running" not in out.spoken
+
+
+def test_running_but_silent_spotify_is_not_called_not_running(monkeypatch):
+    def fake(argv, timeout=5.0):
+        if any("NameHasOwner" in a for a in argv):
+            return runner.Result(True, "(true,)")
+        return runner.Result(False, "", "timeout")
+    monkeypatch.setattr(spotify.runner, "run", fake)
+    out = spotify.run({"op": "pause"})
+    assert not out.ok and "running but isn't answering" in out.spoken

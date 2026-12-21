@@ -97,6 +97,9 @@ running"), stops any chained steps, and keeps the cause for "why did that fail?"
   with no login and no network. If that is blocked or Spotify isn't running here, Bati uses the
   Web API with the login from the next section (Premium needed).
 
+Without the song-search setup below, "play <song>" opens Spotify's search for that song and tells you to press
+play; with it, Bati starts the song itself.
+
 ### Spotify song search (optional, needs Premium and internet)
 Playing a specific song uses Spotify's Web API, so it is off until you set it up. You use
 your own free Spotify developer app, so there is no shared key and no client secret.
