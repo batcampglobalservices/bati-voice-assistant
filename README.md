@@ -25,8 +25,9 @@ cd bati-voice-assistant
 ./install.sh
 ```
 
-The script installs apt packages, Ollama, a Python venv and the models, then adds
-Bati to your app menu. It needs internet once and downloads about 3 GB. After
+The script installs apt packages, Ollama, a Python venv and the models, adds Bati to your
+app menu, optionally sets up Spotify song search, and ends with a self-check
+(`.venv/bin/python tools/doctor.py`, which you can run any time to see what's wrong). It needs internet once and downloads about 3 GB. After
 that Bati works offline, except for weather and web lookups.
 
 Start it from the app menu ("Bati") or run `.venv/bin/python -m gui`.
@@ -88,11 +89,13 @@ running"), stops any chained steps, and keeps the cause for "why did that fail?"
 
 ### Notes on alarms and Spotify
 - **Spotify from a snap** (the Ubuntu Software default) blocks other programs from controlling it over
-  D-Bus (AppArmor), so play/pause/next/what's-playing report that, and need the `.deb` or Flatpak build.
+  D-Bus (AppArmor). If you've set up Spotify login (below), Bati controls it through Spotify's Web API
+  instead; otherwise it tells you why it can't, and the `.deb` or Flatpak build also works.
 - Alarms are systemd user timers. They survive closing Bati, but not a reboot or log-out.
   For "in 10 minutes" timers, Bati speaks the alert while it is running.
 - Spotify control talks to the running Spotify desktop app over the local D-Bus (MPRIS),
-  with no login and no network.
+  with no login and no network. If that is blocked or Spotify isn't running here, Bati uses the
+  Web API with the login from the next section (Premium needed).
 
 ### Spotify song search (optional, needs Premium and internet)
 Playing a specific song uses Spotify's Web API, so it is off until you set it up. You use

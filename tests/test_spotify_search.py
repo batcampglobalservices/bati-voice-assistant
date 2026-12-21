@@ -199,3 +199,124 @@ def test_search_checks_that_music_really_started():
     assert router.handle("play Queen") == "Spotify took the request, but nothing started playing."
     rec = router.history[-1]
     assert rec.name == "spotify.search" and not rec.ok and "reports nothing playing" in rec.cause
+
+
+# ---- transport through the Web API (for a sandboxed/snap Spotify) -----------------------------------
+from actions import runner, spotify
+
+DENIED = runner.Result(False, "", "GDBus.Error:org.freedesktop.DBus.Error.AccessDenied: An AppArmor policy prevents")
+PC = {"id": "pc", "type": "Computer", "is_active": True}
+
+
+def web_client(tmp_path, routes):
+    http = FakeHttp({**devices(PC), **routes})
+    return api.SpotifyAPI("cid", http, tokens(tmp_path), clock=lambda: 0.0), http
+
+
+@pytest.mark.parametrize("op,method,path", [("pause", "PUT", "/me/player/pause"), ("play", "PUT", "/me/player/play"),
+                                            ("next", "POST", "/me/player/next"), ("previous", "POST", "/me/player/previous")])
+def test_transport_sends_the_fixed_request_to_the_right_device(tmp_path, op, method, path):
+    client, http = web_client(tmp_path, {(method, path): (204, {})})
+    client.transport(op)
+    m, url, _, body = http.calls[-1]
+    assert m == method and url.endswith(f"{path}?device_id=pc") and body is None
+
+
+def test_transport_errors_are_speakable(tmp_path):
+    client, _ = web_client(tmp_path, {("PUT", "/me/player/pause"): (403, {})})
+    with pytest.raises(api.SpotifyError, match="Premium"):
+        client.transport("pause")
+    nodev = api.SpotifyAPI("cid", FakeHttp(devices()), tokens(tmp_path), clock=lambda: 0.0)
+    with pytest.raises(api.SpotifyError, match="Open Spotify"):
+        nodev.transport("next")
+    with pytest.raises(KeyError):
+        client.transport("shutdown")                          # only the four fixed requests exist
+
+
+def test_state_reads_title_artists_and_playing(tmp_path):
+    body = {"is_playing": True, "item": {"name": "Hello", "artists": [{"name": "Adele"}, {"name": "X"}, {"name": "Y"}]}}
+    client, _ = web_client(tmp_path, {("GET", "/me/player"): (200, body)})
+    assert client.state() == {"is_playing": True, "title": "Hello", "artists": "Adele and X"}
+    idle, _ = web_client(tmp_path, {("GET", "/me/player"): (204, {})})
+    assert idle.state() is None and idle.is_playing() is False
+
+
+class FakeWeb:
+    def __init__(self, playing=False, fail=None, nothing=False):
+        self.playing, self.fail, self.nothing, self.sent = playing, fail, nothing, []
+
+    def transport(self, op):
+        if self.fail:
+            raise self.fail
+        self.sent.append(op)
+        if op == "pause":
+            self.playing = False
+        if op == "play":
+            self.playing = True
+
+    def state(self):
+        return None if self.nothing else {"is_playing": self.playing, "title": "Hello", "artists": "Adele"}
+
+
+@pytest.fixture
+def no_wait(monkeypatch):
+    monkeypatch.setattr(spotify, "sleep", lambda s: None)
+
+
+def test_blocked_spotify_is_controlled_through_the_web_api(monkeypatch, no_wait):
+    monkeypatch.setattr(spotify.runner, "run", lambda argv, timeout=5.0: DENIED)
+    web = FakeWeb(playing=True)
+    assert spotify.run({"op": "pause"}, web).spoken == "Paused." and web.sent == ["pause"]
+    assert spotify.run({"op": "play"}, web).spoken == "Playing."
+    assert spotify.run({"op": "next"}, web).spoken == "Next song."
+    assert spotify.run({"op": "now"}, web).spoken == "This is Hello by Adele."
+    web.playing = False
+    assert spotify.run({"op": "now"}, web).spoken == "Spotify is paused."
+    assert spotify.run({"op": "now"}, FakeWeb(nothing=True)).spoken == "Nothing is playing right now."
+
+
+def test_web_route_reads_back_and_reports_what_really_happened(monkeypatch, no_wait):
+    monkeypatch.setattr(spotify.runner, "run", lambda argv, timeout=5.0: DENIED)
+
+    class Stuck(FakeWeb):
+        def transport(self, op): self.sent.append(op)           # accepted, but nothing changes
+
+    out = spotify.run({"op": "pause"}, Stuck(playing=True))
+    assert not out.ok and "didn't pause" in out.spoken and "state didn't change" in out.cause
+    out = spotify.run({"op": "play"}, FakeWeb(fail=api.SpotifyError("Spotify Premium is needed to control playback from here.")))
+    assert not out.ok and "Premium" in out.spoken
+
+
+def test_local_control_is_preferred_and_web_is_only_a_fallback(monkeypatch, no_wait):
+    state = {"s": "Playing"}
+
+    def fake(argv, timeout=5.0):
+        if "Properties.Get" in " ".join(argv):
+            return runner.Result(True, f"(<'{state['s']}'>,)")
+        if argv[-1].endswith(".Pause"):
+            state["s"] = "Paused"
+        return runner.Result(True, "()")
+
+    monkeypatch.setattr(spotify.runner, "run", fake)
+    web = FakeWeb()
+    assert spotify.run({"op": "pause"}, web).spoken == "Paused." and web.sent == []      # never touched the network
+    monkeypatch.setattr(spotify.runner, "run", lambda argv, timeout=5.0: runner.Result(False, "", "no such name"))
+    assert spotify.run({"op": "pause"}, FakeWeb(playing=True)).spoken == "Paused."        # not running here: web
+
+
+def test_blocked_without_a_client_id_tells_you_how_to_fix_it(monkeypatch):
+    monkeypatch.setattr(spotify.runner, "run", lambda argv, timeout=5.0: DENIED)
+    out = spotify.run({"op": "pause"})
+    assert not out.ok and "client ID" in out.cause
+
+
+def test_web_client_is_wired_only_when_a_client_id_is_set(monkeypatch):
+    import config
+    from actions.builtin import build_router
+    from actions.timers import TimerService
+    seen = []
+    monkeypatch.setattr(spotify, "run", lambda args, web=None: seen.append(web) or spotify.Outcome("x"))
+    for cid, expect_web in (("", False), ("abc", True)):
+        monkeypatch.setattr(config, "SPOTIFY_CLIENT_ID", cid)
+        build_router(TimerService()).handle("pause the music")
+        assert (seen[-1] is not None) is expect_web

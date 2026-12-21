@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Callable
 
 from actions import runner
 from actions.common import PREFIX, norm
+from actions.spotify_api import SpotifyError
 from actions.types import Action, Args, Outcome, Risk
 
 DEST = "org.mpris.MediaPlayer2.spotify"
@@ -102,14 +104,48 @@ _EXPECT = {"play": "Playing", "pause": "Paused"}
 sleep = time.sleep                                  # replaced in tests
 
 
-def run(args: Args) -> Outcome:
+def _run_web(op: str, web) -> Outcome:
+    """The same commands through Spotify's Web API (used when the app's sandbox blocks MPRIS)."""
+    try:
+        if op == "now":
+            state = web.state()
+            if state is None:
+                return Outcome("Nothing is playing right now.")
+            if not state["is_playing"]:
+                return Outcome("Spotify is paused.")
+            if not state["title"]:
+                return Outcome("Something is playing, but I can't read the title.")
+            by = f" by {state['artists']}." if state["artists"] else "."
+            return Outcome(f"This is {state['title']}{by}", f"now playing: {state['title']}")
+        web.transport(op)
+        if op in _EXPECT:                                # read it back, as with the local route
+            want = op == "play"
+            for _ in range(4):
+                sleep(0.8)
+                state = web.state()
+                if state is not None and state["is_playing"] is want:
+                    break
+            else:
+                return Outcome(f"I asked Spotify, but it didn't {'start playing' if want else 'pause'}.",
+                               ok=False, cause="Spotify accepted the request but its state didn't change")
+    except SpotifyError as exc:
+        return Outcome(str(exc), ok=False, cause=str(exc))
+    words = {"play": "Playing.", "pause": "Paused.", "next": "Next song.", "previous": "Previous song."}
+    return Outcome(words[op], f"spotify {op}")
+
+
+def run(args: Args, web=None) -> Outcome:
+    """`web`: a Spotify Web API client, or None. Local MPRIS is tried first (no network)."""
     op = str(args["op"])
     status = _status()
-    if status == BLOCKED:
-        return Outcome("Spotify's sandbox won't let me control it.", ok=False,
-                       cause="the Spotify snap blocks other programs from controlling it, so use song search "
-                             "setup instead, or the Spotify deb or flatpak version")
-    if status is None:
+    if status == BLOCKED or status is None:
+        if web is not None:
+            return _run_web(op, web)
+        if status == BLOCKED:
+            return Outcome("Spotify's sandbox won't let me control it.", ok=False,
+                           cause="the Spotify snap blocks other programs from controlling it. Set up "
+                                 "Spotify song search (a client ID) and I'll control it online instead, "
+                                 "or use the deb or flatpak version")
         return Outcome(NOT_RUNNING, ok=False, cause="the Spotify app isn't running")
     if op == "now":
         if status != "Playing":
@@ -137,4 +173,10 @@ def run(args: Args) -> Outcome:
     return Outcome(words[op], f"spotify {op}")
 
 
-ACTION = Action("spotify", Risk.SAFE, parse, run, ready=running)
+def make_action(web_factory: Callable[[], object | None] | None = None) -> Action:
+    """`web_factory` returns a Web API client (only when you've set up Spotify login), else None."""
+    return Action("spotify", Risk.SAFE, parse,
+                  lambda args: run(args, web_factory() if web_factory else None), ready=running)
+
+
+ACTION = make_action()

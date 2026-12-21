@@ -135,9 +135,36 @@ class SpotifyAPI:
                     return str(d["id"])
         return None
 
-    def is_playing(self) -> bool:
+    def state(self) -> dict | None:
+        """Current playback ({'is_playing', 'title', 'artists'}), or None when nothing is active."""
         status, data = self._call("GET", "/me/player")
-        return status == 200 and bool(data.get("is_playing"))
+        if status != 200 or not data:
+            return None
+        item = data.get("item") or {}
+        artists = [a.get("name", "") for a in (item.get("artists") or []) if isinstance(a, dict)]
+        return {"is_playing": bool(data.get("is_playing")), "title": str(item.get("name", ""))[:120],
+                "artists": " and ".join(a for a in artists[:2] if a)[:120]}
+
+    def is_playing(self) -> bool:
+        state = self.state()
+        return bool(state and state["is_playing"])
+
+    _TRANSPORT = {"play": ("PUT", "/me/player/play"), "pause": ("PUT", "/me/player/pause"),
+                  "next": ("POST", "/me/player/next"), "previous": ("POST", "/me/player/previous")}
+
+    def transport(self, op: str) -> None:
+        """Resume, pause, skip: the same keys as the media buttons, through Spotify's servers."""
+        method, path = self._TRANSPORT[op]                 # only these four fixed requests exist
+        device = self.device_id()
+        if device is None:
+            raise SpotifyError("I can't find Spotify running. Open Spotify first.")
+        status, _ = self._call(method, path, {"device_id": device})
+        if status == 403:
+            raise SpotifyError("Spotify Premium is needed to control playback from here.")
+        if status == 404:
+            raise SpotifyError("I can't find Spotify running. Open Spotify first.")
+        if status not in (200, 202, 204):
+            raise SpotifyError("Spotify wouldn't do that.")
 
     def play(self, uri: str) -> None:
         """Start a track URI, or an album/artist/playlist context, on a device."""
